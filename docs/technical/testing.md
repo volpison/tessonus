@@ -3,15 +3,17 @@
 ## Running the tests
 
 ```
-cd core && cargo test              # the engine, clips, undo, timeline, WAV, peaks, ffmpeg reader
-cd core && cargo build             # the command-line tool
-cd gui && cargo check              # the window and sound output compile (downloads crates)
+cargo test --manifest-path core/Cargo.toml     # the engine, clips, undo, timeline, WAV, peaks, ffmpeg reader
+cargo build --manifest-path core/Cargo.toml    # the command-line tool
+cargo check --manifest-path gui/Cargo.toml     # the window and sound output compile (downloads crates)
 node --test "scripts/*.test.mjs"   # tests of the docs check, header check and version script
 node scripts/check-docs.mjs        # links, heading links and the docs index
 node scripts/check-headers.mjs     # SPDX lines in source files
 ```
 
-`cd gui && cargo run --release` opens the window.
+`cargo run --release --manifest-path gui/Cargo.toml` opens the window.
+
+Run every command from the repository root; none of them changes the working directory.
 
 ## What the tests cover
 
