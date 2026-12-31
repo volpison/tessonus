@@ -126,7 +126,7 @@ fn arrangement(e: &Engine, cols: usize) -> String {
     let per_col = total as f64 / cols as f64;
     let mut out = String::new();
     let mut ruler = vec![b' '; cols];
-    let bar_frames = e.frames_per_beat() * 4.0;
+    let bar_frames = e.frames_per_bar();
     let mut b = 0.0;
     while b < total as f64 {
         let c = (b / per_col) as usize;
