@@ -55,3 +55,28 @@ Left out: a full starter app per stack. Add one only when two projects have need
 Decided: projects use the MIT licence unless they say otherwise, and each source file starts with `SPDX-FileCopyrightText` and `SPDX-License-Identifier`; `scripts/check-headers.mjs` checks this in CI.
 Why: a file copied elsewhere still says who owns it and under which licence, and a rule nobody checks drifts.
 Left out: a list of contributors in each file (Git history has it) and full REUSE compliance (a `LICENSES/` folder and licensing information for docs, data and images). Revisit if a project mixes licences or must pass the REUSE linter.
+
+## The project is called Tessonus (2026-12)
+
+Decided: the name is Tessonus, from Latin *tessera* (a small piece of a mosaic) and *sonus* (sound): "pieces of sound", which is what a clip is.
+Why: an invented word is easy to search for and unlikely to clash; the plain word "Compositor" already means a window compositor and a typesetter, so it would be lost among unrelated results.
+Left out: "Compositor" and "Sounditor". Check the name against trademark databases before a first public release; this is not legal advice.
+
+## The core is Rust with no dependencies; window and sound output are separate (2026-12)
+
+Decided: the engine, clip model, undo, timeline maths and file reading are one Rust library that uses only the standard library. The window and the sound-card output live in a second crate that depends on it.
+Why: the library builds and tests offline and without a sound card or a window, so the engine can be tested on its own. The prototype was written this way and has 44 tests that way.
+Left out: a Python engine (it was the first prototype; real-time audio needs more control than Python gives) and putting the window inside the library.
+
+## No lock, allocation or file access in the audio callback (2026-12)
+
+Decided: this is a rule for the engine. Edits reach the audio thread through a lock-free queue, and memory they replace is freed on another thread.
+Why: a single late callback is an audible click or a lost recording.
+Left out: nothing. The prototype breaks the rule today (it shares the session through a lock); fixing it is the first item under *Next* in the roadmap.
+
+## Scope is cut until the engine and the file format are proven (2026-12)
+
+Decided: plugin hosting, MIDI and instruments, scripting, video, collaboration and AI features are out of scope for now, and the roadmap says so under *What it is not* and *Later*.
+Why: each is large, and each depends on a dependable audio engine and a project file that can be trusted. Starting them early is how projects stall.
+Left out: promising parity with any other workstation. Revisit the order after the project file and recording are done.
+
