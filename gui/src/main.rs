@@ -1,0 +1,750 @@
+// SPDX-FileCopyrightText: 2026 Nick Volpison (aka Nelson Volpiano Neto) and contributors
+// SPDX-License-Identifier: MIT
+
+//! RusTrack GUI: egui window + live audio. Build with `cd gui && cargo run --release`.
+//!
+//! Pattern per frame: (1) snapshot the session under a short lock, (2) draw from the snapshot while
+//! collecting `Action`s, (3) apply the actions under a short lock. The audio thread is never kept
+//! waiting by drawing code.
+//!
+//! Mouse: click ruler = seek, shift+drag ruler = loop region, drag a clip = move (snaps, hold Shift
+//! to bypass), click clip = select, Ctrl+wheel = zoom, wheel sideways = scroll.
+//! Keys: Space play/pause, S split selected track at playhead, Delete removes selected clip,
+//! Ctrl+Z / Ctrl+Shift+Z undo / redo. Drop WAV files on the window to add tracks.
+
+// Hide the console window on Windows in release builds.
+// In debug builds the console stays visible (useful for println! / panics).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod audio_out;
+mod decode;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, Pos2, Rect, Sense, Stroke, Vec2};
+use rustrack_core::clips::{replace_clip, Clip};
+use rustrack_core::engine::Frame;
+use rustrack_core::peaks::Pyramid;
+use rustrack_core::timeline::{format_time, TickKind, TimelineModel};
+use rustrack_core::Session;
+
+const HEADER_W: f32 = 220.0;
+const ROW_H: f32 = 88.0;
+const RULER_H: f32 = 26.0;
+const PALETTE: [Color32; 6] = [
+    Color32::from_rgb(86, 156, 214),
+    Color32::from_rgb(214, 130, 86),
+    Color32::from_rgb(120, 190, 120),
+    Color32::from_rgb(190, 120, 200),
+    Color32::from_rgb(210, 190, 90),
+    Color32::from_rgb(90, 190, 190),
+];
+
+// ------------------------------------------------------------------ snapshot
+struct TrackView {
+    id: u64,
+    name: String,
+    source: Arc<Vec<Frame>>,
+    clips: Vec<Clip>,
+    gain: f32,
+    pan: f32,
+    muted: bool,
+    solo: bool,
+    meter: [f32; 2],
+}
+
+struct View {
+    tracks: Vec<TrackView>,
+    rate: u32,
+    pos: usize,
+    playing: bool,
+    looping: bool,
+    loop_region: Option<(usize, usize)>,
+    metronome: bool,
+    beats_per_bar: u8,
+    bpm: f32,
+    master: f32,
+    master_meter: [f32; 2],
+    clipped: bool,
+    undo: Option<String>,
+    redo: Option<String>,
+}
+
+fn snapshot(s: &Session) -> View {
+    let e = &s.engine;
+    View {
+        tracks: e
+            .tracks()
+            .iter()
+            .map(|t| TrackView {
+                id: t.id,
+                name: t.name.clone(),
+                source: t.source.clone(),
+                clips: t.clips.clone(),
+                gain: t.gain,
+                pan: t.pan,
+                muted: t.muted,
+                solo: t.solo,
+                meter: t.meter,
+            })
+            .collect(),
+        rate: e.rate,
+        pos: e.position(),
+        playing: e.is_playing(),
+        looping: e.loop_enabled(),
+        loop_region: e.loop_region(),
+        metronome: e.metronome(),
+        beats_per_bar: e.beats_per_bar(),
+        bpm: e.bpm(),
+        master: e.master_gain(),
+        master_meter: e.master_meter,
+        clipped: e.master_clipped,
+        undo: s.history.undo_label().map(str::to_string),
+        redo: s.history.redo_label().map(str::to_string),
+    }
+}
+
+// ------------------------------------------------------------------- actions
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Volume(u64),
+    Pan(u64),
+    Tempo,
+    Master,
+}
+
+enum Action {
+    Play,
+    Pause,
+    Stop,
+    Seek(usize),
+    SetLoop(bool),
+    SetMetronome(bool),
+    SetBeatsPerBar(u8),
+    LoopRegion(Option<(usize, usize)>),
+    /// Slider/drag in progress: applied directly, committed to the undo history when the pointer is released.
+    Live(Target, f32),
+    Mute(u64, bool),
+    Solo(u64, bool),
+    Remove(u64),
+    Split(u64),
+    EditClips(u64, &'static str, Vec<Clip>),
+    Undo,
+    Redo,
+    ClearClip,
+    Load(PathBuf),
+}
+
+struct ClipDrag {
+    track: u64,
+    clip: Clip,
+    grab: i64,
+    new_start: usize,
+}
+
+struct App {
+    session: Arc<Mutex<Session>>,
+    _out: Option<audio_out::Output>,
+    rate: u32,
+    model: TimelineModel,
+    peaks: HashMap<u64, Pyramid>,
+    selected: Option<(u64, u64)>, // (track id, clip id)
+    drag: Option<ClipDrag>,
+    origin: Option<(Target, f32)>, // value before the current slider gesture
+    loop_anchor: Option<f64>,
+    loop_preview: Option<(f64, f64)>,
+    last_pos: usize,
+    path_text: String,
+    status: String,
+}
+
+/// Paths pasted from Explorer ("Copy as path") come wrapped in quotes.
+fn clean_path(s: &str) -> String {
+    s.trim().trim_matches('"').trim_matches('\'').trim().to_string()
+}
+
+fn color_for(i: usize) -> Color32 {
+    PALETTE[i % PALETTE.len()]
+}
+
+fn level(v: f32) -> f32 {
+    if v <= 0.0 { 0.0 } else { ((20.0 * v.log10() + 60.0) / 60.0).clamp(0.0, 1.0) }
+}
+
+fn bar_beat_in_meter(secs: f64, bpm: f64, beats_per_bar: u8) -> (usize, usize) {
+    let total_beats = (secs.max(0.0) * bpm / 60.0).floor() as usize;
+    let bpb = beats_per_bar.max(1) as usize;
+    (total_beats / bpb + 1, total_beats % bpb + 1)
+}
+
+fn draw_meter(painter: &egui::Painter, rect: Rect, m: [f32; 2]) {
+    for (k, v) in m.iter().enumerate() {
+        let x0 = rect.left() + k as f32 * 6.0;
+        let bar = Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x0 + 4.0, rect.bottom()));
+        painter.rect_filled(bar, 1.0, Color32::from_gray(30));
+        let h = level(*v) * rect.height();
+        let col = if *v >= 1.0 { Color32::RED } else { Color32::from_rgb(90, 200, 110) };
+        painter.rect_filled(Rect::from_min_max(Pos2::new(x0, rect.bottom() - h), Pos2::new(x0 + 4.0, rect.bottom())), 1.0, col);
+    }
+}
+
+impl App {
+    fn new(session: Arc<Mutex<Session>>, out: Option<audio_out::Output>, rate: u32, status: String) -> App {
+        App {
+            session,
+            _out: out,
+            rate,
+            model: TimelineModel::default(),
+            peaks: HashMap::new(),
+            selected: None,
+            drag: None,
+            origin: None,
+            loop_anchor: None,
+            loop_preview: None,
+            last_pos: 0,
+            path_text: String::new(),
+            status,
+        }
+    }
+
+    fn frames(&self, secs: f64) -> usize {
+        (secs.max(0.0) * self.rate as f64).round() as usize
+    }
+
+    // ---------------------------------------------------------------- apply
+    fn apply(&mut self, actions: Vec<Action>) {
+        // Decode files before taking the lock: it can be slow and must not stall audio.
+        let mut loaded = Vec::new();
+        for a in &actions {
+            if let Action::Load(p) = a {
+                match decode::load(p, self.rate) {
+                    Ok(frames) => {
+                        let name = p.file_stem().and_then(|n| n.to_str()).unwrap_or("track").to_string();
+                        loaded.push((name, Arc::new(frames)));
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+        }
+        let mut s = self.session.lock().unwrap();
+        for (name, src) in loaded {
+            s.add_track(&name, src);
+            self.status = format!("Added {name}");
+        }
+        for a in actions {
+            match a {
+                Action::Play => {
+                    s.engine.master_clipped = false;
+                    if let Err(e) = s.engine.play() {
+                        self.status = e;
+                    }
+                }
+                Action::Pause => s.engine.pause(),
+                Action::Stop => s.engine.stop(),
+                Action::Seek(f) => s.engine.seek(f),
+                Action::SetLoop(b) => s.engine.set_loop(b),
+                Action::SetMetronome(b) => s.engine.set_metronome(b),
+                Action::SetBeatsPerBar(n) => s.engine.set_beats_per_bar(n),
+                Action::LoopRegion(r) => s.set_loop_region(r),
+                Action::Live(target, v) => {
+                    let old = match target {
+                        Target::Volume(id) => s.engine.track(id).map(|t| t.gain),
+                        Target::Pan(id) => s.engine.track(id).map(|t| t.pan),
+                        Target::Tempo => Some(s.engine.bpm()),
+                        Target::Master => None,
+                    };
+                    if self.origin.is_none() {
+                        if let Some(o) = old {
+                            self.origin = Some((target, o));
+                        }
+                    }
+                    match target {
+                        Target::Volume(id) => {
+                            if let Some(t) = s.engine.track_mut(id) {
+                                t.gain = v;
+                            }
+                        }
+                        Target::Pan(id) => {
+                            if let Some(t) = s.engine.track_mut(id) {
+                                t.pan = v;
+                            }
+                        }
+                        Target::Tempo => s.engine.set_bpm(v),
+                        Target::Master => s.engine.set_master_gain(v),
+                    }
+                }
+                Action::Mute(id, b) => {
+                    if let Some(t) = s.engine.track_mut(id) {
+                        t.muted = b;
+                    }
+                }
+                Action::Solo(id, b) => {
+                    if let Some(t) = s.engine.track_mut(id) {
+                        t.solo = b;
+                    }
+                }
+                Action::Remove(id) => {
+                    s.remove_track(id);
+                    self.peaks.remove(&id);
+                    self.selected = None;
+                }
+                Action::Split(id) => {
+                    if !s.split_at_playhead(id) {
+                        self.status = "Nothing to split at the playhead".into();
+                    }
+                }
+                Action::EditClips(id, label, clips) => s.edit_clips(id, label, clips),
+                Action::Undo => {
+                    s.undo();
+                }
+                Action::Redo => {
+                    s.redo();
+                }
+                Action::ClearClip => s.engine.master_clipped = false,
+                Action::Load(_) => {}
+            }
+        }
+    }
+
+    /// When the pointer is released after a slider gesture, turn "many live changes" into one undo step.
+    fn commit_gesture(&mut self, ctx: &egui::Context) {
+        let Some((target, old)) = self.origin else { return };
+        if ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        self.origin = None;
+        let mut s = self.session.lock().unwrap();
+        let new = match target {
+            Target::Volume(id) => s.engine.track(id).map(|t| t.gain),
+            Target::Pan(id) => s.engine.track(id).map(|t| t.pan),
+            Target::Tempo => Some(s.engine.bpm()),
+            Target::Master => None,
+        };
+        let Some(new) = new else { return };
+        if (new - old).abs() < 1e-6 {
+            return;
+        }
+        match target {
+            Target::Volume(id) => {
+                s.engine.track_mut(id).map(|t| t.gain = old);
+                s.set_volume(id, new);
+            }
+            Target::Pan(id) => {
+                s.engine.track_mut(id).map(|t| t.pan = old);
+                s.set_pan(id, new);
+            }
+            Target::Tempo => {
+                s.engine.set_bpm(old);
+                s.set_tempo(new);
+            }
+            Target::Master => {}
+        }
+    }
+
+    // ------------------------------------------------------------------ UI
+    fn transport(&mut self, ui: &mut egui::Ui, v: &View, actions: &mut Vec<Action>) {
+        ui.horizontal(|ui| {
+            let label = if v.playing { "Pause" } else { "Play" };
+            if ui.button(label).clicked() {
+                actions.push(if v.playing { Action::Pause } else { Action::Play });
+            }
+            if ui.button("Stop").clicked() {
+                actions.push(Action::Stop);
+            }
+            let mut looping = v.looping;
+            if ui.toggle_value(&mut looping, "Loop").changed() {
+                actions.push(Action::SetLoop(looping));
+            }
+            let mut metro = v.metronome;
+            if ui.toggle_value(&mut metro, "Metronome").changed() {
+                actions.push(Action::SetMetronome(metro));
+            }
+            for (beats, label) in [(4_u8, "4/4"), (3_u8, "3/4")] {
+                if ui.selectable_label(v.beats_per_bar == beats, label).clicked() && v.beats_per_bar != beats {
+                    actions.push(Action::SetBeatsPerBar(beats));
+                }
+            }
+            ui.separator();
+            let mut bpm = v.bpm;
+            if ui.add(egui::DragValue::new(&mut bpm).range(30.0..=300.0).suffix(" bpm")).changed() {
+                actions.push(Action::Live(Target::Tempo, bpm));
+            }
+            let mut master = v.master;
+            if ui.add(egui::Slider::new(&mut master, 0.0..=1.5).text("master").show_value(false)).changed() {
+                actions.push(Action::Live(Target::Master, master));
+            }
+            let (r, painter) = ui.allocate_painter(Vec2::new(14.0, 20.0), Sense::hover());
+            draw_meter(&painter, r.rect, v.master_meter);
+            if v.clipped {
+                if ui.add(egui::Button::new(egui::RichText::new("CLIP").color(Color32::RED))).on_hover_text("Master went over 0 dBFS. Click to reset; lower the track volumes.").clicked() {
+                    actions.push(Action::ClearClip);
+                }
+            }
+            ui.separator();
+            let undo_text = v.undo.as_ref().map(|l| format!("Undo {l}")).unwrap_or_else(|| "Undo".into());
+            if ui.add_enabled(v.undo.is_some(), egui::Button::new(undo_text)).clicked() {
+                actions.push(Action::Undo);
+            }
+            let redo_text = v.redo.as_ref().map(|l| format!("Redo {l}")).unwrap_or_else(|| "Redo".into());
+            if ui.add_enabled(v.redo.is_some(), egui::Button::new(redo_text)).clicked() {
+                actions.push(Action::Redo);
+            }
+            ui.separator();
+            let target = self.selected.map(|(t, _)| t).or(v.tracks.first().map(|t| t.id));
+            if ui.add_enabled(target.is_some(), egui::Button::new("Split at playhead")).clicked() {
+                if let Some(t) = target {
+                    actions.push(Action::Split(t));
+                }
+            }
+            ui.separator();
+            let secs = v.pos as f64 / v.rate as f64;
+            let (bar, beat) = bar_beat_in_meter(secs, v.bpm as f64, v.beats_per_bar);
+            ui.monospace(format!("{}  {}.{}", format_time(secs), bar, beat));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Audio file:");
+            ui.add(egui::TextEdit::singleline(&mut self.path_text).desired_width(320.0).hint_text("or paste a path / drop audio files on the window"));
+            if ui.button("Open audio...").clicked() {
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter("Audio", &["wav", "mp3", "flac", "ogg", "oga", "opus", "m4a", "aac", "mp4", "mka", "mkv", "wma", "aif", "aiff", "caf", "webm"])
+                    .add_filter("All files", &["*"])
+                    .pick_files() {
+                    actions.extend(files.into_iter().map(Action::Load));
+                }
+            }
+            let typed = clean_path(&self.path_text);
+            if ui.add_enabled(!typed.is_empty(), egui::Button::new("Add typed path")).clicked() {
+                actions.push(Action::Load(PathBuf::from(typed)));
+            }
+        });
+        if !self.status.is_empty() {
+            let bad = self.status.contains("rror") || self.status.contains(':') || self.status.contains("No ");
+            ui.colored_label(if bad { Color32::from_rgb(255, 120, 100) } else { Color32::from_gray(190) }, &self.status);
+        }
+    }
+
+    fn ruler(&mut self, ui: &mut egui::Ui, v: &View, lane_left: f32, width: f32, actions: &mut Vec<Action>) -> Rect {
+        // Explicit rect: every lane and the ruler share ONE x origin, whatever width the headers take.
+        let rect = Rect::from_min_size(Pos2::new(lane_left, ui.cursor().top()), Vec2::new(width, RULER_H));
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::from_gray(38));
+        let t0 = self.model.x_to_time(0.0);
+        let t1 = self.model.x_to_time(width as f64);
+        for tick in self.model.grid_ticks(t0, t1) {
+            let x = rect.left() + self.model.time_to_x(tick.time) as f32;
+            let (h, col) = match tick.kind {
+                TickKind::Bar => (RULER_H, Color32::from_gray(200)),
+                TickKind::Beat => (RULER_H * 0.45, Color32::from_gray(120)),
+                TickKind::Sub => (RULER_H * 0.25, Color32::from_gray(80)),
+            };
+            painter.line_segment([Pos2::new(x, rect.bottom() - h), Pos2::new(x, rect.bottom())], Stroke::new(1.0_f32, col));
+            if tick.kind == TickKind::Bar {
+                painter.text(Pos2::new(x + 3.0, rect.top() + 2.0), Align2::LEFT_TOP, tick.bar.to_string(), FontId::monospace(11.0), Color32::from_gray(220));
+            }
+        }
+        let rate = v.rate as f64;
+        let time_at = |p: Pos2| self.model.x_to_time((p.x - rect.left()) as f64).max(0.0);
+        let shift = ui.input(|i| i.modifiers.shift);
+        if resp.drag_started() && shift {
+            if let Some(p) = resp.interact_pointer_pos() {
+                self.loop_anchor = Some(self.model.snap_time(time_at(p), None));
+            }
+        }
+        if resp.dragged() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                match self.loop_anchor {
+                    Some(a) => {
+                        let b = self.model.snap_time(time_at(p), None);
+                        self.loop_preview = Some((a.min(b), a.max(b)));
+                    }
+                    None => actions.push(Action::Seek((time_at(p) * rate) as usize)),
+                }
+            }
+        } else if resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                actions.push(Action::Seek((time_at(p) * rate) as usize));
+            }
+        }
+        if resp.drag_stopped() {
+            if let (Some(_), Some((a, b))) = (self.loop_anchor.take(), self.loop_preview.take()) {
+                if b - a > 0.05 {
+                    actions.push(Action::LoopRegion(Some((self.frames(a), self.frames(b)))));
+                    actions.push(Action::SetLoop(true));
+                }
+            }
+        }
+        rect
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, idx: usize, tv: &TrackView, actions: &mut Vec<Action>) {
+        let inner = ui.allocate_ui_with_layout(Vec2::new(HEADER_W, ROW_H), Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().slider_width = 100.0;
+            ui.horizontal(|ui| {
+                let short: String = if tv.name.chars().count() > 16 {
+                    tv.name.chars().take(15).chain(std::iter::once('…')).collect()
+                } else {
+                    tv.name.clone()
+                };
+                ui.colored_label(color_for(idx), egui::RichText::new(short).strong()).on_hover_text(&tv.name);
+                if ui.selectable_label(tv.muted, "M").clicked() {
+                    actions.push(Action::Mute(tv.id, !tv.muted));
+                }
+                if ui.selectable_label(tv.solo, "S").clicked() {
+                    actions.push(Action::Solo(tv.id, !tv.solo));
+                }
+                if ui.small_button("x").clicked() {
+                    actions.push(Action::Remove(tv.id));
+                }
+            });
+            let mut g = tv.gain;
+            if ui.add(egui::Slider::new(&mut g, 0.0..=1.5).text("vol")).changed() {
+                actions.push(Action::Live(Target::Volume(tv.id), g));
+            }
+            let mut p = tv.pan;
+            if ui.add(egui::Slider::new(&mut p, -1.0..=1.0).text("pan")).changed() {
+                actions.push(Action::Live(Target::Pan(tv.id), p));
+            }
+        });
+        let r = inner.response.rect;
+        let right = r.left() + HEADER_W;
+        let meter = Rect::from_min_max(Pos2::new(right - 14.0, r.top() + 2.0), Pos2::new(right - 2.0, r.bottom() - 2.0));
+        draw_meter(ui.painter(), meter, tv.meter);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lane(&mut self, ui: &mut egui::Ui, idx: usize, tv: &TrackView, v: &View, lane_left: f32, width: f32, actions: &mut Vec<Action>) -> Rect {
+        let rect = Rect::from_min_size(Pos2::new(lane_left, ui.cursor().top()), Vec2::new(width, ROW_H));
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        let rate = v.rate as f64;
+        let painter = painter.with_clip_rect(rect);
+        painter.rect_filled(rect, 0.0, Color32::from_gray(26));
+
+        let model = &self.model;
+        let to_x = |t: f64| rect.left() + model.time_to_x(t) as f32;
+        for tick in model.grid_ticks(model.x_to_time(0.0), model.x_to_time(width as f64)) {
+            let col = match tick.kind {
+                TickKind::Bar => Color32::from_gray(70),
+                TickKind::Beat => Color32::from_gray(44),
+                TickKind::Sub => Color32::from_gray(34),
+            };
+            let x = to_x(tick.time);
+            painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0_f32, col));
+        }
+        let region = self.loop_preview.map(|(a, b)| (a, b)).or(v.loop_region.map(|(a, b)| (a as f64 / rate, b as f64 / rate)));
+        if let Some((a, b)) = region {
+            let shade = Rect::from_min_max(Pos2::new(to_x(a), rect.top()), Pos2::new(to_x(b), rect.bottom()));
+            painter.rect_filled(shade, 0.0, Color32::from_rgba_unmultiplied(255, 220, 80, if v.looping { 28 } else { 14 }));
+        }
+
+        let pyr = self.peaks.entry(tv.id).or_insert_with(|| Pyramid::build(tv.source.clone()));
+        let color = color_for(idx);
+        let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), if tv.muted { 40 } else { 90 });
+        let mid = rect.center().y;
+        let half = rect.height() * 0.5 - 6.0;
+        for c in &tv.clips {
+            let mut c = *c;
+            let dragging = matches!(&self.drag, Some(d) if d.clip.id == c.id);
+            if let Some(d) = self.drag.as_ref().filter(|d| d.clip.id == c.id) {
+                c = c.moved(d.new_start);
+            }
+            let x0d = model.time_to_x(c.start as f64 / rate);
+            let x1d = model.time_to_x(c.end() as f64 / rate);
+            let (vis0, vis1) = (x0d.max(0.0), x1d.min(width as f64));
+            if vis1 <= vis0 {
+                continue;
+            }
+            let body = Rect::from_min_max(Pos2::new(rect.left() + vis0 as f32, rect.top() + 3.0), Pos2::new(rect.left() + vis1 as f32, rect.bottom() - 3.0));
+            painter.rect_filled(body, 3.0, fill);
+            let n = (vis1 - vis0).ceil() as usize;
+            let fpp = rate / model.pps;
+            let (mins, maxs) = pyr.query(c.offset as f64 + (vis0 - x0d) * fpp, fpp, n);
+            for k in 0..n.min(mins.len()).min(maxs.len()) {
+                let x = body.left() + k as f32 + 0.5;
+                painter.line_segment([Pos2::new(x, mid - maxs[k] * half), Pos2::new(x, mid - mins[k] * half)], Stroke::new(1.0_f32, color));
+            }
+            let px = |frames: usize| (frames as f64 / rate * model.pps) as f32;
+            let left = rect.left() + x0d as f32;
+            let right = rect.left() + x1d as f32;
+            let fade = Stroke::new(1.5_f32, Color32::WHITE);
+            if c.fade_in > 0 {
+                painter.line_segment([Pos2::new(left, rect.bottom() - 3.0), Pos2::new(left + px(c.fade_in), rect.top() + 3.0)], fade);
+            }
+            if c.fade_out > 0 {
+                painter.line_segment([Pos2::new(right - px(c.fade_out), rect.top() + 3.0), Pos2::new(right, rect.bottom() - 3.0)], fade);
+            }
+            let selected = self.selected == Some((tv.id, c.id));
+            let stroke = if selected || dragging { Stroke::new(2.0_f32, Color32::WHITE) } else { Stroke::new(1.0_f32, color) };
+            painter.rect_stroke(body, 3.0, stroke);
+        }
+
+        // -------- interaction
+        let time_at = |p: Pos2| model.x_to_time((p.x - rect.left()) as f64).max(0.0);
+        let frame_at = |p: Pos2| (time_at(p) * rate) as usize;
+        let find_clip = |f: usize| tv.clips.iter().rev().find(|c| f >= c.start && f < c.end()).copied();
+        if resp.drag_started() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let f = frame_at(p);
+                if let Some(c) = find_clip(f) {
+                    self.selected = Some((tv.id, c.id));
+                    self.drag = Some(ClipDrag { track: tv.id, clip: c, grab: f as i64 - c.start as i64, new_start: c.start });
+                }
+            }
+        }
+        if resp.dragged() {
+            if let (Some(d), Some(p)) = (self.drag.as_mut(), resp.interact_pointer_pos()) {
+                if d.track == tv.id {
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    let t = (frame_at(p) as i64 - d.grab).max(0) as f64 / rate;
+                    let snapped = model.snap_time(t, if shift { Some(false) } else { None });
+                    d.new_start = (snapped * rate).round() as usize;
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            if let Some(d) = self.drag.take().filter(|d| d.track == tv.id) {
+                if d.new_start != d.clip.start {
+                    actions.push(Action::EditClips(tv.id, "Move clip", replace_clip(&tv.clips, d.clip.id, &[d.clip.moved(d.new_start)])));
+                }
+            }
+        }
+        if resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let f = frame_at(p);
+                match find_clip(f) {
+                    Some(c) => self.selected = Some((tv.id, c.id)),
+                    None => {
+                        self.selected = None;
+                        actions.push(Action::Seek(f));
+                    }
+                }
+            }
+        }
+        rect
+    }
+
+    fn timeline(&mut self, ui: &mut egui::Ui, v: &View, actions: &mut Vec<Action>) {
+        let width = (ui.available_width() - HEADER_W - 16.0).max(100.0);
+        self.model.width = width as f64;
+        self.model.bpm = v.bpm as f64;
+        self.model.beats_per_bar = v.beats_per_bar;
+        // Keep the playhead visible while playing, and after Stop / seek (it used to stay off-screen).
+        let secs = v.pos as f64 / v.rate as f64;
+        let x = self.model.time_to_x(secs);
+        let moved = v.pos != self.last_pos;
+        self.last_pos = v.pos;
+        if (v.playing || moved) && (x > width as f64 - 8.0 || x < 0.0) {
+            self.model.set_scroll((secs - 20.0 / self.model.pps).max(0.0));
+        }
+        let mut body = Rect::NOTHING;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+            let lane_left = ui.available_rect_before_wrap().left() + HEADER_W + 4.0;
+            ui.horizontal(|ui| {
+                ui.allocate_space(Vec2::new(HEADER_W, RULER_H));
+                body = self.ruler(ui, v, lane_left, width, actions);
+            });
+            for (i, tv) in v.tracks.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    self.header(ui, i, tv, actions);
+                    let r = self.lane(ui, i, tv, v, lane_left, width, actions);
+                    body = body.union(r);
+                });
+            }
+            if v.tracks.is_empty() {
+                ui.add_space(30.0);
+                ui.label("Drop audio files here, or use Open audio... above.");
+            }
+            // playhead
+            let x = body.left() + self.model.time_to_x(v.pos as f64 / v.rate as f64) as f32;
+            if x >= body.left() && x <= body.right() {
+                ui.painter().with_clip_rect(body).line_segment([Pos2::new(x, body.top()), Pos2::new(x, body.bottom())], Stroke::new(1.5_f32, Color32::from_rgb(255, 90, 90)));
+            }
+        });
+        // zoom / scroll
+        if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
+            if body.contains(p) {
+                let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+                if zoom != 1.0 {
+                    let pps = self.model.pps * zoom as f64;
+                    self.model.set_zoom(pps, (p.x - body.left()) as f64);
+                }
+                if scroll.x != 0.0 {
+                    let s = self.model.scroll - scroll.x as f64 / self.model.pps;
+                    self.model.set_scroll(s);
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let view = {
+            let s = self.session.lock().unwrap();
+            snapshot(&s)
+        };
+        let mut actions: Vec<Action> = Vec::new();
+
+        for p in ctx.input(|i| i.raw.dropped_files.iter().filter_map(|d| d.path.clone()).collect::<Vec<_>>()) {
+            actions.push(Action::Load(p));
+        }
+        if !ctx.wants_keyboard_input() {
+            let selected = self.selected;
+            ctx.input(|i| {
+                if i.key_pressed(Key::Space) {
+                    actions.push(if view.playing { Action::Pause } else { Action::Play });
+                }
+                if i.modifiers.command && i.key_pressed(Key::Z) {
+                    actions.push(if i.modifiers.shift { Action::Redo } else { Action::Undo });
+                }
+                if let Some((track, clip)) = selected {
+                    if i.key_pressed(Key::S) {
+                        actions.push(Action::Split(track));
+                    }
+                    if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
+                        if let Some(tv) = view.tracks.iter().find(|t| t.id == track) {
+                            actions.push(Action::EditClips(track, "Delete clip", replace_clip(&tv.clips, clip, &[])));
+                        }
+                    }
+                }
+            });
+        }
+
+        egui::TopBottomPanel::top("transport").show(ctx, |ui| self.transport(ui, &view, &mut actions));
+        egui::CentralPanel::default().show(ctx, |ui| self.timeline(ui, &view, &mut actions));
+
+        self.apply(actions);
+        self.commit_gesture(ctx);
+        if view.playing || self.origin.is_some() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 640.0]).with_title("RusTrack"),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "RusTrack",
+        options,
+        Box::new(|_cc| {
+            let device = audio_out::default_device();
+            let rate = device.as_ref().map(|d| d.rate).unwrap_or(48_000);
+            let session = Arc::new(Mutex::new(Session::new(rate)));
+            let (out, status) = match device {
+                Ok(d) => match audio_out::start(d, session.clone()) {
+                    Ok(o) => (Some(o), format!("Audio ready ({rate} Hz)")),
+                    Err(e) => (None, format!("Audio error: {e}")),
+                },
+                Err(e) => (None, format!("No audio: {e}")),
+            };
+            Ok(Box::new(App::new(session, out, rate, status)))
+        }),
+    )
+}
