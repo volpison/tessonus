@@ -567,11 +567,18 @@ impl App {
             let left = rect.left() + x0d as f32;
             let right = rect.left() + x1d as f32;
             let fade = Stroke::new(1.5_f32, Color32::WHITE);
-            if c.fade_in > 0 {
-                painter.line_segment([Pos2::new(left, rect.bottom() - 3.0), Pos2::new(left + px(c.fade_in), rect.top() + 3.0)], fade);
+            // A piece made by splitting inside a fade shows only the part of the ramp it holds.
+            let (top, bottom) = (rect.top() + 3.0, rect.bottom() - 3.0);
+            let height_at = |fraction: f32| bottom - fraction * (bottom - top);
+            if c.fade_in_len() > 0 {
+                let start = c.fade_in_skip as f32 / c.fade_in as f32;
+                let end = ((c.fade_in_skip + c.fade_in_len()) as f32 / c.fade_in as f32).min(1.0);
+                painter.line_segment([Pos2::new(left, height_at(start)), Pos2::new(left + px(c.fade_in_len()), height_at(end))], fade);
             }
-            if c.fade_out > 0 {
-                painter.line_segment([Pos2::new(right - px(c.fade_out), rect.top() + 3.0), Pos2::new(right, rect.bottom() - 3.0)], fade);
+            if c.fade_out_len() > 0 {
+                let start = ((c.fade_out_skip + c.fade_out_len()) as f32 / c.fade_out as f32).min(1.0);
+                let end = c.fade_out_skip as f32 / c.fade_out as f32;
+                painter.line_segment([Pos2::new(right - px(c.fade_out_len()), height_at(start)), Pos2::new(right, height_at(end))], fade);
             }
             let selected = self.selected == Some((tv.id, c.id));
             let stroke = if selected || dragging { Stroke::new(2.0_f32, Color32::WHITE) } else { Stroke::new(1.0_f32, color) };
