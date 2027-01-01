@@ -106,7 +106,23 @@ pub fn encode_wav24(rate: u32, frames: &[Frame]) -> Vec<u8> {
     o
 }
 
+/// Most frames a 24-bit stereo WAV can hold: its sizes are 32-bit numbers (about 4 hours at 48 kHz).
+pub const MAX_WAV24_FRAMES: usize = ((u32::MAX - 36) / 6) as usize;
+
+/// Refuses a mix that a 24-bit stereo WAV cannot hold. Takes the length, so it can be tested
+/// without building four hours of audio.
+pub fn check_wav24_length(frame_count: usize, rate: u32) -> Result<(), String> {
+    if frame_count > MAX_WAV24_FRAMES {
+        return Err(format!(
+            "the mix is too long for a WAV file (the limit is about {} hours at this sample rate); shorten it or export it in parts",
+            MAX_WAV24_FRAMES as u64 / rate.max(1) as u64 / 3600
+        ));
+    }
+    Ok(())
+}
+
 pub fn write_wav24(path: &str, rate: u32, frames: &[Frame]) -> Result<(), String> {
+    check_wav24_length(frames.len(), rate).map_err(|e| format!("{path}: {e}"))?;
     // Write a new file next to the target and rename it into place. This replaces only the
     // name `path`: if it is a hard link to another file, that file's data stays intact.
     // A failed write also leaves any existing file untouched.
@@ -280,5 +296,16 @@ mod tests {
         let leftovers = std::fs::read_dir(&dir).unwrap().count();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(leftovers, 2, "no temporary file should remain");
+    }
+
+    #[test]
+    fn a_mix_too_long_for_a_wav_file_is_refused() {
+        assert_eq!(MAX_WAV24_FRAMES, 715_827_876);
+        assert!(check_wav24_length(MAX_WAV24_FRAMES, 48_000).is_ok());
+        let err = check_wav24_length(MAX_WAV24_FRAMES + 1, 48_000).unwrap_err();
+        assert!(err.contains("too long") && err.contains("4 hours"), "{err}");
+        // The size in the header must be right for the longest mix that is accepted.
+        assert!(MAX_WAV24_FRAMES * 6 + 36 <= u32::MAX as usize);
+        assert!((MAX_WAV24_FRAMES + 1) * 6 + 36 > u32::MAX as usize);
     }
 }
