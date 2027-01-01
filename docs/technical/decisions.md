@@ -86,3 +86,9 @@ Decided: plugin hosting, MIDI and instruments, scripting, video, collaboration a
 Why: each is large, and each depends on a dependable audio engine and a project file that can be trusted. Starting them early is how projects stall.
 Left out: promising parity with any other workstation. Revisit the order after the project file and recording are done.
 
+
+## The window's lock file is committed, and CI uses it (2027-01)
+
+Decided: `gui/Cargo.lock` is in the repository, like `core/Cargo.lock`, and the CI job that compiles the window runs `cargo check --locked`.
+Why: Tessonus is an application. The lock file pins the exact versions of the window, sound and decoder libraries, so a build on your machine and a build in CI use the same code, and a new release of a library cannot break the build overnight. `--locked` makes CI fail if the lock file and `gui/Cargo.toml` ever disagree, instead of quietly changing versions.
+Left out: updating the libraries automatically. Update them on purpose, in a pull request of their own (`cargo update --manifest-path gui/Cargo.toml`).
