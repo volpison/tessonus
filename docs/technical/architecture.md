@@ -26,7 +26,7 @@ Two crates, on purpose:
 
 | Folder | What it holds |
 |---|---|
-| `core/src/clips.rs` | A clip is a region of a source: where it starts in the source, how long, where it sits on the timeline, its fades. Split, trim, move and fade maths. |
+| `core/src/clips.rs` | A clip is a region of a source: where it starts in the source, how long, where it sits on the timeline, its fades. Split, trim, move and fade maths. A fade is a ramp measured from its own edge; a piece made by splitting inside a fade keeps the whole ramp plus how much of it lies outside the piece (`fade_in_skip`, `fade_out_skip`), so both pieces sound exactly like the original. |
 | `core/src/engine.rs` | The transport and the mixer: tracks, gain, pan, mute, solo, meters, loop, metronome, offline mixdown. Fills one block of audio per call. |
 | `core/src/history.rs` | Undo and redo. Every action is a small record of data (`Kind`), applied forwards or backwards by one function. |
 | `core/src/lib.rs` | `Session`: the engine plus its undo history. The window and the command-line tool call this. |
