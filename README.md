@@ -16,6 +16,7 @@ A starting point for every new repository under this account: the conventions we
 | [scripts/version.mjs](scripts/version.mjs) | Changes the version in every file at once, and checks a release tag against it |
 | [scripts/check-headers.mjs](scripts/check-headers.mjs) | Checks the SPDX copyright and licence lines of every source file |
 | [LICENSE](LICENSE) | MIT, the default licence |
+| [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) | How people treat each other in the project's repositories, issues and pull requests |
 | [.github/](.github) | Pull request template, the CI workflow and the release workflow (draft releases) |
 
 ## Start a project from it
