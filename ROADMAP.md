@@ -28,14 +28,14 @@ What the prototype does today:
 - Edits non-destructively: split, trim, move, fades, crossfades by overlap. Undo and redo for every action.
 - Loop region, metronome (4/4 and 3/4), tempo, zoomable waveform timeline with a musical grid and snapping.
 - Opens WAV itself, and MP3, FLAC, Ogg, AAC and more through a decoder (any other format if `ffmpeg` is installed). Mixes down to a 24-bit WAV.
-- 44 automated tests of the engine; no test needs a sound card or a window.
+- 53 automated tests of the engine; no test needs a sound card or a window.
 
 What it cannot do yet:
 
 - **The audio thread is not yet real-time safe.** It shares the session with the window through a lock, and it may allocate memory when the block size changes. This is the first thing to fix, before any feature is added.
 - No recording, no saving or opening of projects, no buses or sends, no automation.
-- Time signature is a global setting that is not undoable or saved, and only "x/4" is possible.
-- Checked on Windows only.
+- The time signature (4/4, 3/4, 6/8 in the window) can be undone, but it is not saved, because there is no project file yet.
+- Tried by hand on Windows only; the automated checks build and test on Windows and Linux.
 
 ## Next
 
