@@ -30,6 +30,7 @@ Two crates, on purpose:
 | `core/src/engine.rs` | The transport and the mixer: tracks, gain, pan, mute, solo, meters, loop, metronome, offline mixdown. Fills one block of audio per call. |
 | `core/src/history.rs` | Undo and redo. Every action is a small record of data (`Kind`), applied forwards or backwards by one function. |
 | `core/src/lib.rs` | `Session`: the engine plus its undo history. The window and the command-line tool call this. |
+| `core/src/meter.rs` | The time signature: beats in a bar, how long a beat is, which bar and beat a moment falls in. Tempo is counted in quarter notes per minute. |
 | `core/src/peaks.rs` | A pyramid of minimum and maximum values, so a waveform can be drawn at any zoom. |
 | `core/src/timeline.rs` | Zoom, scroll, the musical grid, snapping and the clocks. No window types. |
 | `core/src/wav.rs` | Reads WAV files, writes 24-bit WAV, converts sample rates (simple linear). |

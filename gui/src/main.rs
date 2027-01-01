@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, Pos2, Rect, Sense, Stroke, Vec2};
 use rustrack_core::clips::{replace_clip, Clip};
 use rustrack_core::engine::Frame;
+use rustrack_core::meter::TimeSignature;
 use rustrack_core::peaks::Pyramid;
 use rustrack_core::timeline::{format_time, TickKind, TimelineModel};
 use rustrack_core::Session;
@@ -63,7 +64,7 @@ struct View {
     looping: bool,
     loop_region: Option<(usize, usize)>,
     metronome: bool,
-    beats_per_bar: u8,
+    signature: TimeSignature,
     bpm: f32,
     master: f32,
     master_meter: [f32; 2],
@@ -96,7 +97,7 @@ fn snapshot(s: &Session) -> View {
         looping: e.loop_enabled(),
         loop_region: e.loop_region(),
         metronome: e.metronome(),
-        beats_per_bar: e.beats_per_bar(),
+        signature: e.time_signature(),
         bpm: e.bpm(),
         master: e.master_gain(),
         master_meter: e.master_meter,
@@ -122,7 +123,7 @@ enum Action {
     Seek(usize),
     SetLoop(bool),
     SetMetronome(bool),
-    SetBeatsPerBar(u8),
+    SetTimeSignature(TimeSignature),
     LoopRegion(Option<(usize, usize)>),
     /// Slider/drag in progress: applied directly, committed to the undo history when the pointer is released.
     Live(Target, f32),
@@ -171,12 +172,6 @@ fn color_for(i: usize) -> Color32 {
 
 fn level(v: f32) -> f32 {
     if v <= 0.0 { 0.0 } else { ((20.0 * v.log10() + 60.0) / 60.0).clamp(0.0, 1.0) }
-}
-
-fn bar_beat_in_meter(secs: f64, bpm: f64, beats_per_bar: u8) -> (usize, usize) {
-    let total_beats = (secs.max(0.0) * bpm / 60.0).floor() as usize;
-    let bpb = beats_per_bar.max(1) as usize;
-    (total_beats / bpb + 1, total_beats % bpb + 1)
 }
 
 fn draw_meter(painter: &egui::Painter, rect: Rect, m: [f32; 2]) {
@@ -246,7 +241,7 @@ impl App {
                 Action::Seek(f) => s.engine.seek(f),
                 Action::SetLoop(b) => s.engine.set_loop(b),
                 Action::SetMetronome(b) => s.engine.set_metronome(b),
-                Action::SetBeatsPerBar(n) => s.engine.set_beats_per_bar(n),
+                Action::SetTimeSignature(sig) => s.set_time_signature(sig),
                 Action::LoopRegion(r) => s.set_loop_region(r),
                 Action::Live(target, v) => {
                     let old = match target {
@@ -361,9 +356,11 @@ impl App {
             if ui.toggle_value(&mut metro, "Metronome").changed() {
                 actions.push(Action::SetMetronome(metro));
             }
-            for (beats, label) in [(4_u8, "4/4"), (3_u8, "3/4")] {
-                if ui.selectable_label(v.beats_per_bar == beats, label).clicked() && v.beats_per_bar != beats {
-                    actions.push(Action::SetBeatsPerBar(beats));
+            for (numerator, denominator) in [(4_u8, 4_u8), (3, 4), (6, 8)] {
+                if let Some(sig) = TimeSignature::new(numerator, denominator) {
+                    if ui.selectable_label(v.signature == sig, sig.to_string()).clicked() && v.signature != sig {
+                        actions.push(Action::SetTimeSignature(sig));
+                    }
                 }
             }
             ui.separator();
@@ -400,7 +397,7 @@ impl App {
             }
             ui.separator();
             let secs = v.pos as f64 / v.rate as f64;
-            let (bar, beat) = bar_beat_in_meter(secs, v.bpm as f64, v.beats_per_bar);
+            let (bar, beat) = v.signature.bar_beat(secs, v.bpm as f64);
             ui.monospace(format!("{}  {}.{}", format_time(secs), bar, beat));
         });
         ui.horizontal(|ui| {
@@ -630,7 +627,7 @@ impl App {
         let width = (ui.available_width() - HEADER_W - 16.0).max(100.0);
         self.model.width = width as f64;
         self.model.bpm = v.bpm as f64;
-        self.model.beats_per_bar = v.beats_per_bar;
+        self.model.signature = v.signature;
         // Keep the playhead visible while playing, and after Stop / seek (it used to stay off-screen).
         let secs = v.pos as f64 / v.rate as f64;
         let x = self.model.time_to_x(secs);

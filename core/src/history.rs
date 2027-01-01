@@ -9,6 +9,7 @@
 
 use crate::clips::Clip;
 use crate::engine::Track;
+use crate::meter::TimeSignature;
 
 pub const MAX_DEPTH: usize = 200;
 
@@ -21,6 +22,7 @@ pub enum Kind {
     Pan { id: u64, old: f32, new: f32 },
     Master { old: f32, new: f32 },
     Tempo { old: f32, new: f32 },
+    Meter { old: TimeSignature, new: TimeSignature },
     LoopRegion { old: Option<(usize, usize)>, new: Option<(usize, usize)> },
     /// Any clip edit (split, trim, move, fade, delete): the whole clip list before and after.
     Clips { id: u64, old: Vec<Clip>, new: Vec<Clip> },

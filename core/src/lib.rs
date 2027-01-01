@@ -5,6 +5,7 @@
 //!
 //! * [`clips`]    clip model: split / trim / fade math
 //! * [`engine`]   transport, mixing, meters, metronome, loop, bounce
+//! * [`meter`]    time signature maths
 //! * [`peaks`]    zoomable waveform pyramid
 //! * [`history`]  undo/redo of data commands
 //! * [`timeline`] zoom / scroll / grid / snap math for a future GUI
@@ -17,6 +18,7 @@ pub mod clips;
 pub mod engine;
 pub mod ffmpeg;
 pub mod history;
+pub mod meter;
 pub mod peaks;
 pub mod timeline;
 pub mod wav;
@@ -26,6 +28,7 @@ use std::sync::Arc;
 use clips::Clip;
 use engine::{Engine, Frame};
 use history::{Kind, UndoStack};
+use meter::TimeSignature;
 
 pub struct Session {
     pub engine: Engine,
@@ -78,6 +81,13 @@ impl Session {
     pub fn set_tempo(&mut self, new: f32) {
         let old = self.engine.bpm();
         self.history.push(&mut self.engine, "Change tempo", Kind::Tempo { old, new }, true);
+    }
+
+    pub fn set_time_signature(&mut self, new: TimeSignature) {
+        let old = self.engine.time_signature();
+        if old != new {
+            self.history.push(&mut self.engine, "Time signature", Kind::Meter { old, new }, true);
+        }
     }
 
     pub fn set_loop_region(&mut self, new: Option<(usize, usize)>) {
@@ -160,6 +170,24 @@ mod tests {
         s.undo();
         let back = s.engine.track(id).unwrap();
         assert!(Arc::ptr_eq(&back.source, &source));
+    }
+
+    #[test]
+    fn time_signature_changes_are_undoable_and_idempotent() {
+        let mut s = Session::new(48000);
+        let sig = |n, d| TimeSignature::new(n, d).unwrap();
+        s.set_time_signature(sig(4, 4)); // no change: nothing to undo
+        assert!(!s.history.can_undo());
+        s.set_time_signature(sig(3, 4));
+        s.set_time_signature(sig(6, 8));
+        assert_eq!(s.history.undo_label(), Some("Time signature"));
+        assert_eq!(s.engine.time_signature(), sig(6, 8));
+        assert!(s.undo());
+        assert_eq!(s.engine.time_signature(), sig(3, 4));
+        assert!(s.undo());
+        assert_eq!(s.engine.time_signature(), sig(4, 4));
+        assert!(s.redo() && s.redo());
+        assert_eq!(s.engine.time_signature(), sig(6, 8));
     }
 
     #[test]

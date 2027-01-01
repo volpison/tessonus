@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use crate::clips::{next_id, replace_clip, Clip};
 use crate::history::{Executor, Kind};
+use crate::meter::TimeSignature;
 
 pub type Frame = [f32; 2];
-pub const BEATS_PER_BAR: usize = 4;
 const METER_DECAY: f32 = 0.90; // per render call (~10 ms at 512 frames)
 
 #[derive(Clone)]
@@ -59,7 +59,7 @@ pub struct Engine {
     master_gain: f32,
     bpm: f32,
     metronome: bool,
-    beats_per_bar: u8,
+    signature: TimeSignature,
     pub master_meter: [f32; 2],
     pub master_clipped: bool,
     click_hi: Vec<f32>,
@@ -90,7 +90,7 @@ impl Engine {
             master_gain: 1.0,
             bpm: 120.0,
             metronome: false,
-            beats_per_bar: BEATS_PER_BAR as u8,
+            signature: TimeSignature::default(),
             master_meter: [0.0; 2],
             master_clipped: false,
             click_hi: make_click(rate, 1600.0, 0.5),
@@ -166,7 +166,10 @@ impl Engine {
         self.bpm = bpm.clamp(20.0, 300.0);
     }
     pub fn frames_per_beat(&self) -> f64 {
-        60.0 / self.bpm as f64 * self.rate as f64
+        self.signature.seconds_per_beat(self.bpm as f64) * self.rate as f64
+    }
+    pub fn frames_per_bar(&self) -> f64 {
+        self.frames_per_beat() * self.signature.beats_per_bar() as f64
     }
     pub fn metronome(&self) -> bool {
         self.metronome
@@ -174,11 +177,11 @@ impl Engine {
     pub fn set_metronome(&mut self, on: bool) {
         self.metronome = on;
     }
-    pub fn beats_per_bar(&self) -> u8 {
-        self.beats_per_bar
+    pub fn time_signature(&self) -> TimeSignature {
+        self.signature
     }
-    pub fn set_beats_per_bar(&mut self, beats: u8) {
-        self.beats_per_bar = beats.clamp(1, 16);
+    pub fn set_time_signature(&mut self, signature: TimeSignature) {
+        self.signature = signature;
     }
     pub fn set_loop(&mut self, on: bool) {
         self.loop_enabled = on;
@@ -276,7 +279,7 @@ impl Engine {
         let clen = self.click_hi.len() as f64;
         let k0 = (((pos as f64 - clen + 1.0) / spb).ceil()).max(0.0) as usize;
         let k1 = ((pos + buf.len() - 1) as f64 / spb).floor() as usize;
-        let bpb = self.beats_per_bar.max(1) as usize;
+        let bpb = self.signature.beats_per_bar();
         for k in k0..=k1 {
             let start = (k as f64 * spb).round() as usize;
             let (s, e) = (pos.max(start), (pos + buf.len()).min(start + self.click_hi.len()));
@@ -420,6 +423,7 @@ impl Executor for Engine {
             }
             Kind::Master { old, new } => self.set_master_gain(*pick(forward, new, old)),
             Kind::Tempo { old, new } => self.set_bpm(*pick(forward, new, old)),
+            Kind::Meter { old, new } => self.set_time_signature(*pick(forward, new, old)),
             Kind::LoopRegion { old, new } => self.set_loop_region(*pick(forward, new, old)),
             Kind::Clips { id, old, new } => self.set_clips(*id, pick(forward, new, old).clone()),
         }
@@ -645,6 +649,48 @@ mod tests {
         e.seek(24_000 - 100); // the click straddles the block boundary
         let s = play_block(&mut e, 2000);
         assert!(s[100..300].iter().any(|f| f[0].abs() > 0.05));
+    }
+
+    /// Peak of the first 600 frames of each beat, rendered in one go.
+    fn click_peaks(e: &mut Engine, beat_frames: usize, beats: usize) -> Vec<f32> {
+        let out = play_block(e, beat_frames * beats + 1000);
+        (0..beats).map(|b| out[b * beat_frames..b * beat_frames + 600].iter().map(|f| f[0].abs()).fold(0.0, f32::max)).collect()
+    }
+
+    #[test]
+    fn metronome_accents_the_first_beat_of_every_bar_in_three_four() {
+        let mut e = Engine::new(48000);
+        e.add_track("t", constant(0.0, 200_000));
+        e.set_bpm(120.0); // beat = 24000 frames
+        e.set_time_signature(TimeSignature::new(3, 4).unwrap());
+        e.set_metronome(true);
+        e.play().unwrap();
+        let p = click_peaks(&mut e, 24_000, 7);
+        assert!(p[0] > p[1] + 0.1 && (p[1] - p[2]).abs() < 1e-3, "{p:?}");
+        assert!((p[3] - p[0]).abs() < 1e-3 && (p[6] - p[0]).abs() < 1e-3, "beats 4 and 7 accent like beat 1: {p:?}");
+    }
+
+    #[test]
+    fn six_eight_has_eighth_note_beats() {
+        let mut e = Engine::new(48000);
+        e.add_track("t", constant(0.0, 200_000));
+        e.set_bpm(120.0);
+        e.set_time_signature(TimeSignature::new(6, 8).unwrap());
+        e.set_metronome(true);
+        assert_eq!(e.frames_per_beat(), 12_000.0); // an eighth note at 120 quarter notes per minute
+        assert_eq!(e.frames_per_bar(), 72_000.0);
+        e.play().unwrap();
+        let p = click_peaks(&mut e, 12_000, 7);
+        assert!(p[0] > p[1] + 0.1 && p[1..6].iter().all(|x| (x - p[1]).abs() < 1e-3), "{p:?}");
+        assert!((p[6] - p[0]).abs() < 1e-3, "the seventh beat starts bar 2: {p:?}");
+    }
+
+    #[test]
+    fn four_four_is_unchanged() {
+        let e = Engine::new(48000);
+        assert_eq!(e.time_signature(), TimeSignature::default());
+        assert_eq!(e.frames_per_beat(), 24_000.0);
+        assert_eq!(e.frames_per_bar(), 96_000.0);
     }
 
     #[test]

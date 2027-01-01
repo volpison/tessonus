@@ -4,7 +4,7 @@
 //! Timeline geometry: zoom, scroll, musical grid, snapping (the part every DAW widget shares).
 //! No GUI types here, so it is unit-tested and ready for whichever toolkit comes next.
 
-use crate::engine::BEATS_PER_BAR;
+use crate::meter::TimeSignature;
 
 pub const MIN_PPS: f64 = 2.0;
 pub const MAX_PPS: f64 = 3000.0;
@@ -35,7 +35,7 @@ pub struct TimelineModel {
     pub scroll: f64, // seconds at the left edge
     pub width: f64,  // visible pixels
     pub bpm: f64,
-    pub beats_per_bar: u8,
+    pub signature: TimeSignature,
     pub snap: bool,
 }
 
@@ -46,7 +46,7 @@ impl Default for TimelineModel {
             scroll: 0.0,
             width: 800.0,
             bpm: 120.0,
-            beats_per_bar: BEATS_PER_BAR as u8,
+            signature: TimeSignature::default(),
             snap: true,
         }
     }
@@ -74,7 +74,7 @@ impl TimelineModel {
         self.scroll = 0.0;
     }
     pub fn seconds_per_beat(&self) -> f64 {
-        60.0 / self.bpm
+        self.signature.seconds_per_beat(self.bpm)
     }
 
     /// How fine the grid is at the current zoom: the finer the zoom, the more subdivisions show.
@@ -83,7 +83,7 @@ impl TimelineModel {
         let beat_px = spb * self.pps;
         let subs = beat_px >= 80.0;
         let beats = beat_px >= 14.0;
-        let bpb = self.beats_per_bar.max(1) as f64;
+        let bpb = self.signature.beats_per_bar() as f64;
         let mut n = 1.0;
         while n * bpb * beat_px < 44.0 {
             n *= 2.0;
@@ -102,7 +102,7 @@ impl TimelineModel {
 
     pub fn grid_ticks(&self, t0: f64, t1: f64) -> Vec<Tick> {
         let g = self.grid();
-        let bpb = self.beats_per_bar.max(1) as usize;
+        let bpb = self.signature.beats_per_bar();
         let bar_len = bpb as f64 * self.seconds_per_beat();
         let first = (t0 / g.unit).floor().max(0.0) as usize;
         let last = ((t1 / g.unit).ceil() as usize).min(first + 4000);
@@ -120,12 +120,6 @@ impl TimelineModel {
             })
             .collect()
     }
-}
-
-/// 1-based (bar, beat) at a time position.
-pub fn bar_beat(seconds: f64, bpm: f64) -> (usize, usize) {
-    let beats = (seconds.max(0.0) / (60.0 / bpm) + 1e-9) as usize;
-    (beats / BEATS_PER_BAR + 1, beats % BEATS_PER_BAR + 1)
 }
 
 pub fn format_time(seconds: f64) -> String {
@@ -179,10 +173,27 @@ mod tests {
     }
 
     #[test]
+    fn ticks_follow_the_time_signature() {
+        use TickKind::*;
+        let three = TimelineModel { pps: 40.0, signature: TimeSignature::new(3, 4).unwrap(), ..Default::default() }; // beat = 20 px
+        let ticks = three.grid_ticks(0.0, 3.1);
+        let kinds: Vec<_> = ticks.iter().take(7).map(|t| t.kind).collect();
+        assert_eq!(kinds, vec![Bar, Beat, Beat, Bar, Beat, Beat, Bar]);
+        let bars: Vec<_> = ticks.iter().filter(|t| t.kind == Bar).map(|t| t.bar).collect();
+        assert_eq!(bars, vec![1, 2, 3]);
+
+        // 6/8 at 120 bpm: a beat is 0.25 s (20 px at 80 px/s) and a bar is 1.5 s.
+        let six = TimelineModel { pps: 80.0, signature: TimeSignature::new(6, 8).unwrap(), ..Default::default() };
+        let ticks = six.grid_ticks(0.0, 3.1);
+        assert!((ticks[1].time - 0.25).abs() < 1e-9);
+        let kinds: Vec<_> = ticks.iter().take(13).map(|t| t.kind).collect();
+        assert_eq!(kinds, vec![Bar, Beat, Beat, Beat, Beat, Beat, Bar, Beat, Beat, Beat, Beat, Beat, Bar]);
+        let bars: Vec<_> = ticks.iter().filter(|t| t.kind == Bar).map(|t| t.bar).collect();
+        assert_eq!(bars, vec![1, 2, 3]);
+    }
+
+    #[test]
     fn clocks() {
-        assert_eq!(bar_beat(0.0, 120.0), (1, 1));
-        assert_eq!(bar_beat(2.0, 120.0), (2, 1));
-        assert_eq!(bar_beat(2.5, 120.0), (2, 2));
         assert_eq!(format_time(75.4), "01:15.400");
     }
 }

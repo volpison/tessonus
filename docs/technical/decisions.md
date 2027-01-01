@@ -50,6 +50,12 @@ Decided: stack-specific material (Tauri + Svelte, Python desktop) lives in `docs
 Why: the template stays language-neutral and green on its own, and a project copies only what its stack needs. The older projects' code was not carried over, only their habits.
 Left out: a full starter app per stack. Add one only when two projects have needed the same scaffolding.
 
+## Tempo counts quarter notes; the time signature sets the beat (2026-12)
+
+Decided: tempo is always quarter notes per minute. The time signature is a numerator (1 to 16) and a denominator (1, 2, 4, 8 or 16), and a beat is one 1/denominator note. In 6/8 at 120 bpm a beat is an eighth note (0.25 s) and a bar is 1.5 s; in 4/4 and 3/4 nothing changes. The maths lives in `core/src/meter.rs`.
+Why: one fixed meaning for the tempo number keeps every existing 4/4 project the same, and a beat grid for 6/8 needs the beat to follow the denominator. The first version could only count beats per bar, so 6/8 was impossible.
+Left out: a tempo that counts the beat of the signature (a dotted quarter in 6/8, as some programs show it), several signatures or tempi in one project (a tempo map), and compound-time grouping such as 3+3+2. Revisit when the project file is designed.
+
 ## MIT by default, with SPDX lines in every source file (2026-11)
 
 Decided: projects use the MIT licence unless they say otherwise, and each source file starts with `SPDX-FileCopyrightText` and `SPDX-License-Identifier`; `scripts/check-headers.mjs` checks this in CI.
