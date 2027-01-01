@@ -35,7 +35,9 @@ pub struct Command {
 }
 
 pub trait Executor {
-    fn execute(&mut self, kind: &Kind, forward: bool);
+    /// Apply `kind` forward (do / redo) or backward (undo). It may update `kind` so that the
+    /// record matches what was really removed, for example a track's state at removal time.
+    fn execute(&mut self, kind: &mut Kind, forward: bool);
 }
 
 #[derive(Default)]
@@ -50,9 +52,9 @@ impl UndoStack {
     }
 
     /// Record a command. Pass `execute = false` if the change was already applied (e.g. a drag).
-    pub fn push(&mut self, ex: &mut impl Executor, label: impl Into<String>, kind: Kind, execute: bool) {
+    pub fn push(&mut self, ex: &mut impl Executor, label: impl Into<String>, mut kind: Kind, execute: bool) {
         if execute {
-            ex.execute(&kind, true);
+            ex.execute(&mut kind, true);
         }
         self.done.push(Command { label: label.into(), kind });
         if self.done.len() > MAX_DEPTH {
@@ -63,8 +65,8 @@ impl UndoStack {
 
     pub fn undo(&mut self, ex: &mut impl Executor) -> bool {
         match self.done.pop() {
-            Some(cmd) => {
-                ex.execute(&cmd.kind, false);
+            Some(mut cmd) => {
+                ex.execute(&mut cmd.kind, false);
                 self.undone.push(cmd);
                 true
             }
@@ -74,8 +76,8 @@ impl UndoStack {
 
     pub fn redo(&mut self, ex: &mut impl Executor) -> bool {
         match self.undone.pop() {
-            Some(cmd) => {
-                ex.execute(&cmd.kind, true);
+            Some(mut cmd) => {
+                ex.execute(&mut cmd.kind, true);
                 self.done.push(cmd);
                 true
             }
