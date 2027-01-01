@@ -50,6 +50,10 @@ pub fn parse_wav(b: &[u8]) -> Result<Audio, String> {
     if channels == 0 || rate == 0 {
         return Err("invalid fmt chunk".into());
     }
+    // Check the format first: `bits == 0` would make the frame size 0 and divide by zero below.
+    if !matches!((tag, bits), (1, 8 | 16 | 24 | 32) | (3, 32 | 64)) {
+        return Err(format!("unsupported WAV format (tag {tag}, {bits} bits)"));
+    }
     let bytes = (bits as usize).div_ceil(8);
     let ch = channels as usize;
     let sample = |p: &[u8]| -> Result<f32, String> {
@@ -232,5 +236,15 @@ mod tests {
         assert_eq!(r[0], [0.0, 0.0]);
         assert!((r[1][0] - 0.5).abs() < 1e-6);
         assert_eq!(resample_linear(&f, 48000, 48000), f);
+    }
+
+    #[test]
+    fn zero_bit_depth_is_an_error_not_a_panic() {
+        let bytes = wav_bytes(1, 0, 2, 48_000, &[0, 0, 0, 0]);
+        let err = match parse_wav(&bytes) {
+            Ok(_) => panic!("expected an error"),
+            Err(e) => e,
+        };
+        assert!(err.contains("unsupported"), "{err}");
     }
 }
