@@ -156,8 +156,12 @@ impl Engine {
     pub fn master_gain(&self) -> f32 {
         self.master_gain
     }
+    /// The master volume as the engine will keep it (0 to 2).
+    pub fn clamp_master_gain(g: f32) -> f32 {
+        g.clamp(0.0, 2.0)
+    }
     pub fn set_master_gain(&mut self, g: f32) {
-        self.master_gain = g.clamp(0.0, 2.0);
+        self.master_gain = Self::clamp_master_gain(g);
     }
     pub fn bpm(&self) -> f32 {
         self.bpm
