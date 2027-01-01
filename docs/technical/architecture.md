@@ -1,25 +1,59 @@
 # Architecture
 
-> A skeleton. Replace the text below with the project's own structure.
+How the code is organised, for a developer who is new to it. It follows [the conventions](../../CONVENTIONS.md): one reason to change per file, pure logic apart from the machine, one boundary to the outside world.
 
-How the code is organised, for a developer who is new to it. Follow [the conventions](../../CONVENTIONS.md): one reason to change per file, pure logic apart from the machine, one boundary to the outside world.
+The code is a **prototype** that was written as "RusTrack" and still carries that name in the crate and file names. Renaming it to Tessonus is a separate change. See [the roadmap](../../ROADMAP.md) for what comes next.
 
 ## Layers
 
-Describe the layers from the inside out. A useful default:
+```
+  window (gui/)             thin: draws a snapshot, collects actions
+        │
+  session (core/src/lib.rs) one call per user action, each one undoable
+        │
+  pure rules (core/)        clips, mixer, undo, timeline maths, peaks: data in, data out
+        │
+  boundary                  WAV files, the ffmpeg program (core/), the sound card and other
+                            decoders (gui/)
+```
 
-```
-  user interface        thin: shows data, calls rules
-        │
-  pure rules            data in, data out: no screen, no disk, no network
-        │
-  boundary              the only code that touches files, network and the operating system
-```
+Two crates, on purpose:
+
+- **`core/`** uses only the Rust standard library. It builds and tests with no network, no sound card and no window. Keep it that way: a new dependency goes in `gui/`, or is discussed first.
+- **`gui/`** depends on `core/` and holds everything that needs the outside world: the window (egui), sound output (cpal), the file dialog (rfd) and the audio decoders (symphonia).
 
 ## Folders
 
-List each top-level folder and what it holds, in one line each. Mirror the shape in `tests/` and `docs/`.
+| Folder | What it holds |
+|---|---|
+| `core/src/clips.rs` | A clip is a region of a source: where it starts in the source, how long, where it sits on the timeline, its fades. Split, trim, move and fade maths. |
+| `core/src/engine.rs` | The transport and the mixer: tracks, gain, pan, mute, solo, meters, loop, metronome, offline mixdown. Fills one block of audio per call. |
+| `core/src/history.rs` | Undo and redo. Every action is a small record of data (`Kind`), applied forwards or backwards by one function. |
+| `core/src/lib.rs` | `Session`: the engine plus its undo history. The window and the command-line tool call this. |
+| `core/src/peaks.rs` | A pyramid of minimum and maximum values, so a waveform can be drawn at any zoom. |
+| `core/src/timeline.rs` | Zoom, scroll, the musical grid, snapping and the clocks. No window types. |
+| `core/src/wav.rs` | Reads WAV files, writes 24-bit WAV, converts sample rates (simple linear). |
+| `core/src/ffmpeg.rs` | Reads any other format by running the `ffmpeg` program, if it is installed. |
+| `core/src/main.rs` | A command-line tool: `demo`, `mix`, `info`, `wave`. |
+| `gui/src/main.rs` | The window: timeline, track headers, transport. |
+| `gui/src/audio_out.rs` | Sound output through the sound card. |
+| `gui/src/decode.rs` | Opens a file: the WAV reader first, then a built-in decoder (MP3, FLAC, Ogg, AAC and more), then `ffmpeg`. |
+
+## Rules that hold today
+
+- **Source audio is read-only.** A track's audio is shared and immutable (`Arc<Vec<Frame>>`); a clip only describes a region of it. An edit changes clips, never audio.
+- **The window draws a snapshot.** Each frame it copies what it needs under a short lock, draws, and applies the collected actions under another short lock.
+- **Sliders are one undo step.** While a slider moves, the value is applied directly; when the pointer is released, one undo record is made.
+
+## Known gap
+
+The audio callback shares the session with the window through a lock, and it can allocate memory when the sound card's block size changes. That breaks the rule in [the decision log](decisions.md) and is the first item under *Next* in the roadmap.
 
 ## How to add a feature
 
-Write the steps for the most common kind of change (a new screen, a new kind of document, a new command), as a checklist. If the list touches many unrelated places, the structure needs work: record that in [the decision log](decisions.md).
+1. Put the rule in `core/` as pure code with unit tests in the same file. No window types, no files.
+2. If the user can undo it, add a `Kind` in `history.rs`, handle it in the engine's `execute`, and add a `Session` method that pushes it.
+3. Add the window part in `gui/src/main.rs`: show it from the snapshot, send an `Action`, apply it in `apply`.
+4. If the user can see it, update the user guide. If it changes the structure, update this page.
+
+If a feature needs changes in many unrelated places, fix the structure first, in its own change, and record it in [the decision log](decisions.md).

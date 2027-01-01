@@ -1,0 +1,184 @@
+// SPDX-FileCopyrightText: 2026 Nick Volpison (aka Nelson Volpiano Neto) and contributors
+// SPDX-License-Identifier: MIT
+
+//! RusTrack core: a toy DAW engine in dependency-free Rust.
+//!
+//! * [`clips`]    clip model: split / trim / fade math
+//! * [`engine`]   transport, mixing, meters, metronome, loop, bounce
+//! * [`peaks`]    zoomable waveform pyramid
+//! * [`history`]  undo/redo of data commands
+//! * [`timeline`] zoom / scroll / grid / snap math for a future GUI
+//! * [`wav`]      WAV import/export
+//! * [`ffmpeg`]   decode any other format through the `ffmpeg` program
+//!
+//! [`Session`] bundles an engine with its undo history, which is what an app (or the CLI) uses.
+
+pub mod clips;
+pub mod engine;
+pub mod ffmpeg;
+pub mod history;
+pub mod peaks;
+pub mod timeline;
+pub mod wav;
+
+use std::sync::Arc;
+
+use clips::Clip;
+use engine::{Engine, Frame};
+use history::{Kind, UndoStack};
+
+pub struct Session {
+    pub engine: Engine,
+    pub history: UndoStack,
+}
+
+impl Session {
+    pub fn new(rate: u32) -> Session {
+        Session { engine: Engine::new(rate), history: UndoStack::new() }
+    }
+
+    /// Add a track (undoable). Returns its id.
+    pub fn add_track(&mut self, name: &str, source: Arc<Vec<Frame>>) -> u64 {
+        let track = engine::Track::new(name, source);
+        let id = track.id;
+        let index = self.engine.tracks().len();
+        self.history.push(&mut self.engine, format!("Add {name}"), Kind::AddTrack { track, index }, true);
+        id
+    }
+
+    pub fn remove_track(&mut self, id: u64) {
+        if let Some(pos) = self.engine.tracks().iter().position(|t| t.id == id) {
+            let track = self.engine.tracks()[pos].clone();
+            let label = format!("Remove {}", track.name);
+            self.history.push(&mut self.engine, label, Kind::RemoveTrack { track, index: pos }, true);
+        }
+    }
+
+    pub fn rename(&mut self, id: u64, new: &str) {
+        if let Some(t) = self.engine.track(id) {
+            let old = t.name.clone();
+            self.history.push(&mut self.engine, "Rename track", Kind::Rename { id, old, new: new.into() }, true);
+        }
+    }
+
+    pub fn set_volume(&mut self, id: u64, new: f32) {
+        if let Some(t) = self.engine.track(id) {
+            let old = t.gain;
+            self.history.push(&mut self.engine, "Volume", Kind::Volume { id, old, new }, true);
+        }
+    }
+
+    pub fn set_pan(&mut self, id: u64, new: f32) {
+        if let Some(t) = self.engine.track(id) {
+            let old = t.pan;
+            self.history.push(&mut self.engine, "Pan", Kind::Pan { id, old, new }, true);
+        }
+    }
+
+    pub fn set_tempo(&mut self, new: f32) {
+        let old = self.engine.bpm();
+        self.history.push(&mut self.engine, "Change tempo", Kind::Tempo { old, new }, true);
+    }
+
+    pub fn set_loop_region(&mut self, new: Option<(usize, usize)>) {
+        let old = self.engine.loop_region();
+        self.history.push(&mut self.engine, "Loop region", Kind::LoopRegion { old, new }, true);
+    }
+
+    /// Replace a track's clips (the one primitive behind split/trim/move/fade/delete).
+    pub fn edit_clips(&mut self, id: u64, label: &str, new: Vec<Clip>) {
+        if let Some(t) = self.engine.track(id) {
+            let old = t.clips.clone();
+            self.history.push(&mut self.engine, label, Kind::Clips { id, old, new }, true);
+        }
+    }
+
+    /// Split the track's clip(s) under the playhead. Returns false if nothing could be split.
+    pub fn split_at_playhead(&mut self, id: u64) -> bool {
+        let frame = self.engine.position();
+        match self.engine.split_track_at(id, frame) {
+            Some(clips) => {
+                self.edit_clips(id, "Split clip", clips);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.history.undo(&mut self.engine)
+    }
+    pub fn redo(&mut self) -> bool {
+        self.history.redo(&mut self.engine)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn src(v: f32, n: usize) -> Arc<Vec<Frame>> {
+        Arc::new(vec![[v, v]; n])
+    }
+
+    #[test]
+    fn everything_is_undoable_and_redoable() {
+        let mut s = Session::new(48000);
+        let a = s.add_track("a", src(0.5, 4800));
+        s.engine.seek(2000);
+        assert!(s.split_at_playhead(a));
+        s.set_volume(a, 0.25);
+        s.set_pan(a, -0.5);
+        s.rename(a, "Lead");
+        s.set_tempo(90.0);
+        s.set_loop_region(Some((100, 900)));
+        let b = s.add_track("b", src(0.1, 100));
+        s.remove_track(b);
+        assert_eq!(s.history.undo_label(), Some("Remove b"));
+
+        let snapshot = |s: &Session| {
+            let t = s.engine.track(a).unwrap();
+            (t.name.clone(), t.gain, t.pan, t.clips.len(), s.engine.bpm(), s.engine.loop_region(), s.engine.tracks().len())
+        };
+        let end = snapshot(&s);
+        assert_eq!(end, ("Lead".to_string(), 0.25, -0.5, 2, 90.0, Some((100, 900)), 1));
+
+        while s.undo() {}
+        assert_eq!(s.engine.tracks().len(), 0); // even "add track" is undone
+        while s.redo() {}
+        assert_eq!(snapshot(&s), end);
+        assert!(s.engine.track(b).is_none());
+    }
+
+    #[test]
+    fn undoing_a_removal_brings_back_the_same_audio_without_copying_it() {
+        let mut s = Session::new(48000);
+        let source = src(0.3, 1000);
+        let id = s.add_track("a", source.clone());
+        s.remove_track(id);
+        assert!(s.engine.tracks().is_empty());
+        s.undo();
+        let back = s.engine.track(id).unwrap();
+        assert!(Arc::ptr_eq(&back.source, &source));
+    }
+
+    #[test]
+    fn a_new_edit_discards_the_redo_branch() {
+        let mut s = Session::new(48000);
+        let a = s.add_track("a", src(0.5, 100));
+        s.set_volume(a, 0.1);
+        s.undo();
+        assert!(s.history.can_redo());
+        s.set_volume(a, 0.9);
+        assert!(!s.history.can_redo());
+    }
+
+    #[test]
+    fn split_outside_a_clip_reports_false() {
+        let mut s = Session::new(48000);
+        let a = s.add_track("a", src(0.5, 1000));
+        s.engine.seek(5000);
+        assert!(!s.split_at_playhead(a));
+        assert!(!s.history.undo_label().unwrap().contains("Split"));
+    }
+}

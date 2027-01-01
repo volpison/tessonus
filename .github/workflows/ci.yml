@@ -1,5 +1,5 @@
 # Runs on every push to main and every pull request.
-# The docs check is language-neutral. Add the project's own jobs below (see docs/technical/testing.md).
+# The docs check is language-neutral; the Rust jobs are below (see docs/technical/testing.md).
 name: CI
 
 on:
@@ -26,10 +26,41 @@ jobs:
       - name: Source file headers
         run: node scripts/check-headers.mjs
 
-  # Add the project's tests here. Test on the platform users really have:
-  #
-  # test:
-  #   runs-on: windows-latest   # or ubuntu-latest / macos-latest
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - ... install, test, build
+  # The engine has no dependencies and no need for a sound card, so it is tested on both platforms.
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Build the command-line tool
+        run: cargo build --locked
+
+  # The window needs the sound and window libraries; here it is only compiled, not run.
+  gui:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: gui
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libgtk-3-dev libxkbcommon-dev libwayland-dev
+
+      - name: Compile the window
+        run: cargo check

@@ -1,31 +1,43 @@
 # Tests
 
-> A skeleton. Fill in the project's own commands.
-
 ## Running the tests
 
-Write the exact commands, one per line, with what each checks:
-
 ```
-<run the unit tests>
-<run the type check or linter>
-<build>
-node --test "scripts/*.test.mjs"   # tests of the docs check
+cargo test --manifest-path core/Cargo.toml     # the engine, clips, undo, timeline, WAV, peaks, ffmpeg reader
+cargo build --manifest-path core/Cargo.toml    # the command-line tool
+cargo check --manifest-path gui/Cargo.toml     # the window and sound output compile (downloads crates)
+node --test "scripts/*.test.mjs"   # tests of the docs check, header check and version script
 node scripts/check-docs.mjs        # links, heading links and the docs index
 node scripts/check-headers.mjs     # SPDX lines in source files
 ```
 
+`cargo run --release --manifest-path gui/Cargo.toml` opens the window.
+
+Run every command from the repository root; none of them changes the working directory.
+
 ## What the tests cover
 
-Name the areas and where their tests live. Mirror the source folders. Pure rules get the most tests: they are fast and need nothing else. The thin user interface is checked by the build, by the type check and by running the program.
+- **`core/` has the tests.** They sit in the same file as the code they check (a `tests` module at the bottom), and none needs a sound card, a window or the network.
+  - Mixer: pan, mute and solo, meters, loop, metronome, fades, crossfades, trimming and moving pieces, and that a damaged clip cannot crash the audio thread.
+  - Undo and redo of every kind of action, including bringing back a removed track without copying its audio.
+  - Timeline: zoom keeps the point under the cursor fixed, the grid gets coarser when zoomed out, snapping.
+  - Files: WAV in several formats and odd layouts, a real MP3 made and read back through `ffmpeg`.
+- **`gui/` has no tests yet.** The window is checked by compiling it and by running it.
+- The `ffmpeg` tests do nothing on a machine without `ffmpeg`.
 
 ## What CI does
 
-`.github/workflows/ci.yml` runs on every push to `main` and every pull request. State here which platforms it uses and why. **Test on the platform users really have**: a docs test once failed only on Windows because of backslashes in paths.
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request:
+
+- the script and docs checks, on Linux;
+- `core/` tests and build on **Windows and Linux**;
+- a compile check of `gui/` on **Windows and Linux** (Linux installs the sound and window libraries first).
+
+Nothing in CI opens the window or plays sound. That is checked by a person, on Windows.
 
 ## Writing a test
 
-- A new pure rule gets a test in the matching file.
-- A change to the data format also gets a migration test: an older file still opens and is repaired.
+- A new pure rule gets a test in the same file as the rule.
+- A change to a saved file format also gets a migration test: an older file still opens and is repaired. (There is no saved project yet.)
 - Compare paths with forward slashes; never assume the machine's separator.
 - A bug fix starts with a test that fails for the bug.

@@ -1,0 +1,15 @@
+[package]
+name = "rustrack-gui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "RusTrack window: egui timeline + live audio (cpal) on top of the rustrack core"
+
+[dependencies]
+rustrack = { path = "../core" }
+cpal = "0.15"
+eframe = "0.29"
+symphonia = { version = "0.5", features = ["all"] }   # pure-Rust mp3/flac/ogg/aac/... decoders
+rfd = "0.14"      # native Open File dialog
+
+[workspace]   # keep this crate out of any parent workspace
