@@ -147,6 +147,17 @@ struct ClipDrag {
     new_start: usize,
 }
 
+/// One status line for a batch of imports: what was added, then what could not be opened.
+/// A failure must not be hidden by another file's success.
+fn import_summary(added: &[String], errors: &[String]) -> String {
+    let mut parts = Vec::new();
+    if !added.is_empty() {
+        parts.push(format!("Added {}", added.join(", ")));
+    }
+    parts.extend(errors.iter().cloned());
+    parts.join(".  ")
+}
+
 struct App {
     session: Arc<Mutex<Session>>,
     _out: Option<audio_out::Output>,
@@ -214,6 +225,7 @@ impl App {
     fn apply(&mut self, actions: Vec<Action>) {
         // Decode files before taking the lock: it can be slow and must not stall audio.
         let mut loaded = Vec::new();
+        let mut errors = Vec::new();
         for a in &actions {
             if let Action::Load(p) = a {
                 match decode::load(p, self.rate) {
@@ -221,14 +233,18 @@ impl App {
                         let name = p.file_stem().and_then(|n| n.to_str()).unwrap_or("track").to_string();
                         loaded.push((name, Arc::new(frames)));
                     }
-                    Err(e) => self.status = e,
+                    Err(e) => errors.push(e),
                 }
             }
         }
         let mut s = self.session.lock().unwrap();
+        let mut added = Vec::new();
         for (name, src) in loaded {
             s.add_track(&name, src);
-            self.status = format!("Added {name}");
+            added.push(name);
+        }
+        if !added.is_empty() || !errors.is_empty() {
+            self.status = import_summary(&added, &errors);
         }
         for a in actions {
             match a {
@@ -762,4 +778,17 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(App::new(session, out, rate, status)))
         }),
     )
+}
+#[cfg(test)]
+mod tests {
+    use super::import_summary;
+
+    #[test]
+    fn one_line_keeps_both_the_successes_and_the_failures() {
+        let added = vec!["a".to_string(), "b".to_string()];
+        let errors = vec!["Cannot open c.ogg: no decoder".to_string()];
+        assert_eq!(import_summary(&added, &[]), "Added a, b");
+        assert_eq!(import_summary(&[], &errors), "Cannot open c.ogg: no decoder");
+        assert_eq!(import_summary(&added, &errors), "Added a, b.  Cannot open c.ogg: no decoder");
+    }
 }

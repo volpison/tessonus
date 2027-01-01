@@ -6,6 +6,7 @@ What changed for users, newest first. Format: [Keep a Changelog](https://keepach
 
 ### Fixed
 - Dragging the master volume slider can now be undone and redone, in one step per drag, like the track sliders.
+- When you add several files at once and one of them cannot be opened, the status line now shows both what was added and why the other file failed, instead of hiding the error.
 - Pressing S (split) or Delete while you are dragging a clip, or in the same moment you let go, no longer brings back audio you had just cut away. If the clip changed during the drag, the move is cancelled and the status line says so.
 - Audio files made of several streams in a row (such as chained Ogg files) or that change sample rate partway through are no longer opened cut short or at the wrong speed. They are read by ffmpeg when it is installed; otherwise the error says why the file cannot be opened.
 - The command-line tool checks its inputs: absurd or infinite times (`start=inf`) give a clear message instead of a crash, a Windows path with `=` in the file name works, and a mix too long for a WAV file (over about 4 hours) is refused before it is built.
