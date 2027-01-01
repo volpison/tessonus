@@ -123,6 +123,31 @@ impl Session {
         }
     }
 
+    /// Move a clip, but only if it is still exactly as it was when the move began (`expected`).
+    /// A drag in the window takes its copy of the clip when the mouse goes down; if the clip was
+    /// split, trimmed or deleted meanwhile, moving that old copy would bring back audio that was
+    /// cut away. Returns false, changing nothing, when the clip is no longer as expected.
+    pub fn move_clip(&mut self, track: u64, expected: Clip, new_start: usize) -> bool {
+        let Some(t) = self.engine.track(track) else { return false };
+        if !t.clips.iter().any(|c| *c == expected) {
+            return false;
+        }
+        let clips = clips::replace_clip(&t.clips, expected.id, &[expected.moved(new_start)]);
+        self.edit_clips(track, "Move clip", clips);
+        true
+    }
+
+    /// Delete the clip with `clip` id, if the track still has it.
+    pub fn delete_clip(&mut self, track: u64, clip: u64) -> bool {
+        let Some(t) = self.engine.track(track) else { return false };
+        if !t.clips.iter().any(|c| c.id == clip) {
+            return false;
+        }
+        let clips = clips::replace_clip(&t.clips, clip, &[]);
+        self.edit_clips(track, "Delete clip", clips);
+        true
+    }
+
     /// Split the track's clip(s) under the playhead. Returns false if nothing could be split.
     pub fn split_at_playhead(&mut self, id: u64) -> bool {
         let frame = self.engine.position();
@@ -299,5 +324,44 @@ mod tests {
         assert!(s.undo());
         assert_eq!(s.engine.loop_region(), None);
         assert!(!s.undo());
+    }
+
+    #[test]
+    fn a_move_that_started_before_a_split_is_refused() {
+        let mut s = Session::new(48_000);
+        let id = s.add_track("a", src(0.3, 4000));
+        let grabbed = s.engine.track(id).unwrap().clips[0]; // what the mouse-down saw
+        s.engine.seek(1000);
+        assert!(s.split_at_playhead(id));
+        let after_split = s.engine.track(id).unwrap().clips.clone();
+        assert_eq!(after_split.len(), 2);
+
+        // Dropping the old copy would put the whole clip back next to the right piece.
+        assert!(!s.move_clip(id, grabbed, 500));
+        assert_eq!(s.engine.track(id).unwrap().clips, after_split);
+        assert_eq!(s.history.undo_label(), Some("Split clip")); // no extra undo step
+    }
+
+    #[test]
+    fn a_move_of_an_unchanged_clip_works_and_is_one_undo_step() {
+        let mut s = Session::new(48_000);
+        let id = s.add_track("a", src(0.3, 4000));
+        let c = s.engine.track(id).unwrap().clips[0];
+        assert!(s.move_clip(id, c, 500));
+        assert_eq!(s.engine.track(id).unwrap().clips[0].start, 500);
+        assert!(s.undo());
+        assert_eq!(s.engine.track(id).unwrap().clips[0].start, 0);
+    }
+
+    #[test]
+    fn moving_or_deleting_a_clip_that_is_gone_does_nothing() {
+        let mut s = Session::new(48_000);
+        let id = s.add_track("a", src(0.3, 4000));
+        let c = s.engine.track(id).unwrap().clips[0];
+        assert!(s.delete_clip(id, c.id));
+        assert!(s.engine.track(id).unwrap().clips.is_empty());
+        assert!(!s.move_clip(id, c, 100));
+        assert!(!s.delete_clip(id, c.id));
+        assert!(s.engine.track(id).unwrap().clips.is_empty());
     }
 }

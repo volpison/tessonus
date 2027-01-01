@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, Pos2, Rect, Sense, Stroke, Vec2};
-use rustrack_core::clips::{replace_clip, Clip};
+use rustrack_core::clips::Clip;
 use rustrack_core::engine::Frame;
 use rustrack_core::meter::TimeSignature;
 use rustrack_core::peaks::Pyramid;
@@ -131,7 +131,9 @@ enum Action {
     Solo(u64, bool),
     Remove(u64),
     Split(u64),
-    EditClips(u64, &'static str, Vec<Clip>),
+    /// Move a clip (track, the clip as it was when grabbed, new start frame).
+    MoveClip(u64, Clip, usize),
+    DeleteClip(u64, u64),
     Undo,
     Redo,
     ClearClip,
@@ -290,7 +292,15 @@ impl App {
                         self.status = "Nothing to split at the playhead".into();
                     }
                 }
-                Action::EditClips(id, label, clips) => s.edit_clips(id, label, clips),
+                Action::MoveClip(track, grabbed, start) => {
+                    // Resolved here, under the lock, against the clips as they are now.
+                    if !s.move_clip(track, grabbed, start) {
+                        self.status = "The clip changed while you were moving it, so it was left where it was".into();
+                    }
+                }
+                Action::DeleteClip(track, clip) => {
+                    s.delete_clip(track, clip);
+                }
                 Action::Undo => {
                     s.undo();
                 }
@@ -611,7 +621,7 @@ impl App {
         if resp.drag_stopped() {
             if let Some(d) = self.drag.take().filter(|d| d.track == tv.id) {
                 if d.new_start != d.clip.start {
-                    actions.push(Action::EditClips(tv.id, "Move clip", replace_clip(&tv.clips, d.clip.id, &[d.clip.moved(d.new_start)])));
+                    actions.push(Action::MoveClip(tv.id, d.clip, d.new_start));
                 }
             }
         }
@@ -710,9 +720,7 @@ impl eframe::App for App {
                         actions.push(Action::Split(track));
                     }
                     if i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace) {
-                        if let Some(tv) = view.tracks.iter().find(|t| t.id == track) {
-                            actions.push(Action::EditClips(track, "Delete clip", replace_clip(&tv.clips, clip, &[])));
-                        }
+                        actions.push(Action::DeleteClip(track, clip));
                     }
                 }
             });
