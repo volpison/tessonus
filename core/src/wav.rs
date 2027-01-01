@@ -107,7 +107,22 @@ pub fn encode_wav24(rate: u32, frames: &[Frame]) -> Vec<u8> {
 }
 
 pub fn write_wav24(path: &str, rate: u32, frames: &[Frame]) -> Result<(), String> {
-    std::fs::write(path, encode_wav24(rate, frames)).map_err(|e| format!("{path}: {e}"))
+    // Write a new file next to the target and rename it into place. This replaces only the
+    // name `path`: if it is a hard link to another file, that file's data stays intact.
+    // A failed write also leaves any existing file untouched.
+    use std::io::Write;
+    let tmp = format!("{path}.tessonus-tmp-{}", std::process::id());
+    let result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(&encode_wav24(rate, frames))?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    result.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{path}: {e}")
+    })
 }
 
 /// Linear-interpolation resampler (same quality class as PyTrack's; a polyphase one is a next step).
@@ -246,5 +261,24 @@ mod tests {
             Err(e) => e,
         };
         assert!(err.contains("unsupported"), "{err}");
+    }
+
+    #[test]
+    fn writing_over_a_hard_link_leaves_the_other_name_intact() {
+        let dir = std::env::temp_dir().join(format!("tessonus-hl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("source.wav");
+        let alias = dir.join("alias.wav");
+        std::fs::write(&src, b"original").unwrap();
+        if std::fs::hard_link(&src, &alias).is_err() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return; // hard links not available here; nothing to check
+        }
+        write_wav24(alias.to_str().unwrap(), 48_000, &[[0.5, -0.5]; 4]).unwrap();
+        assert_eq!(std::fs::read(&src).unwrap(), b"original");
+        assert!(read_wav(alias.to_str().unwrap()).is_ok());
+        let leftovers = std::fs::read_dir(&dir).unwrap().count();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(leftovers, 2, "no temporary file should remain");
     }
 }
