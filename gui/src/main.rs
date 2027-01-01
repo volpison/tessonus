@@ -266,7 +266,7 @@ impl App {
                         Target::Volume(id) => s.engine.track(id).map(|t| t.gain),
                         Target::Pan(id) => s.engine.track(id).map(|t| t.pan),
                         Target::Tempo => Some(s.engine.bpm()),
-                        Target::Master => None,
+                        Target::Master => Some(s.engine.master_gain()),
                     };
                     if self.origin.is_none() {
                         if let Some(o) = old {
@@ -341,7 +341,7 @@ impl App {
             Target::Volume(id) => s.engine.track(id).map(|t| t.gain),
             Target::Pan(id) => s.engine.track(id).map(|t| t.pan),
             Target::Tempo => Some(s.engine.bpm()),
-            Target::Master => None,
+            Target::Master => Some(s.engine.master_gain()),
         };
         let Some(new) = new else { return };
         if (new - old).abs() < 1e-6 {
@@ -360,7 +360,10 @@ impl App {
                 s.engine.set_bpm(old);
                 s.set_tempo(new);
             }
-            Target::Master => {}
+            Target::Master => {
+                s.engine.set_master_gain(old);
+                s.set_master_gain(new);
+            }
         }
     }
 
