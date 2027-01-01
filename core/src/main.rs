@@ -26,7 +26,14 @@ fn die(msg: impl std::fmt::Display) -> ! {
     exit(1)
 }
 
+/// Longest time accepted in a command-line option (4 hours: a WAV file cannot hold much more).
+const MAX_SECONDS: f64 = 4.0 * 3600.0;
+
+/// Seconds to frames. Negative times count as 0; anything that is not a sensible time is an error.
 fn secs(rate: u32, s: f64) -> usize {
+    if !s.is_finite() || s > MAX_SECONDS {
+        die(format!("{s:e} seconds is not a usable time (use a number from 0 to {MAX_SECONDS})"));
+    }
     (s.max(0.0) * rate as f64).round() as usize
 }
 
@@ -44,12 +51,14 @@ fn peak_db(frames: &[Frame]) -> f32 {
 }
 
 // ------------------------------------------------------------------ mix
-/// Splits "file.wav:gain=0.8" into the path and the options, keeping a Windows drive letter ("C:\\x.wav") in the path.
+/// Splits "file.wav:gain=0.8" into the path and the options. A Windows drive letter stays in
+/// the path: a single letter followed by a piece that starts with a slash (C:\\dir\\take=1.wav).
 fn split_spec(spec: &str) -> (String, Vec<&str>) {
     let mut parts = spec.split(':');
     let mut path = parts.next().unwrap_or("").to_string();
     let mut rest: Vec<&str> = parts.collect();
-    if path.len() == 1 && !rest.is_empty() && !rest[0].contains('=') && !matches!(rest[0], "mute" | "solo") {
+    let is_drive = path.len() == 1 && path.chars().all(|c| c.is_ascii_alphabetic());
+    if is_drive && rest.first().is_some_and(|r| r.starts_with(['\\', '/'])) {
         path = format!("{path}:{}", rest.remove(0));
     }
     (path, rest)
@@ -123,6 +132,9 @@ fn cmd_mix(args: &[String]) {
     }
     if ascii {
         print!("{}", arrangement(&s.engine, 64));
+    }
+    if let Err(e) = wav::check_wav24_length(s.engine.total_frames(), RATE) {
+        die(e); // say so before building hours of audio in memory
     }
     let mixed = s.engine.bounce();
     println!("{} tracks, {} long, peak {:.1} dBFS", s.engine.tracks().len(), format_time(mixed.len() as f64 / RATE as f64), peak_db(&mixed));
@@ -212,16 +224,23 @@ fn cmd_info(args: &[String]) {
     println!("{path}\n  {} Hz, {} frames, {}\n  peak {:.1} dBFS", a.rate, a.frames.len(), format_time(a.frames.len() as f64 / a.rate as f64), peak_db(&a.frames));
 }
 
+/// Min and max of the audio for `width` equal columns; the last column always includes the last frame.
+fn wave_columns(frames: Arc<Vec<Frame>>, width: usize) -> (Vec<f32>, Vec<f32>) {
+    let len = frames.len();
+    let pyr = Pyramid::build(frames);
+    // A hair more than len / width, so rounding can never leave the last frame outside the last column.
+    let per_column = len as f64 / width as f64 * (1.0 + 1e-9);
+    pyr.query(0.0, per_column, width)
+}
+
 fn cmd_wave(args: &[String]) {
     let path = args.first().unwrap_or_else(|| die("usage: rustrack wave file.wav [--width N]"));
     let width = match args.get(1).map(String::as_str) {
-        Some("--width") => args.get(2).and_then(|w| w.parse().ok()).unwrap_or_else(|| die("bad --width")),
+        Some("--width") => args.get(2).and_then(|w| w.parse().ok()).filter(|w: &usize| *w > 0).unwrap_or_else(|| die("bad --width")),
         _ => 72usize,
     };
     let a = wav::read_wav(path).unwrap_or_else(|e| die(e));
-    let len = a.frames.len();
-    let pyr = Pyramid::build(Arc::new(a.frames));
-    let (mins, maxs) = pyr.query(0.0, len as f64 / width as f64, width);
+    let (mins, maxs) = wave_columns(Arc::new(a.frames), width);
     let rows = 9usize; // 4 up, centre, 4 down
     for r in 0..rows {
         let level = 1.0 - 2.0 * r as f32 / (rows - 1) as f32; // +1 .. -1
@@ -240,6 +259,48 @@ fn main() {
         _ => {
             eprintln!("RusTrack {}\nusage:\n  rustrack demo [-o file.wav]\n  rustrack mix -o out.wav [--bpm N] [--master-db DB] [--ascii] file.wav[:gain=..][:pan=..][:start=s][:trim=a-b][:fadein=s][:fadeout=s][:mute][:solo] ...\n  rustrack info file.wav\n  rustrack wave file.wav [--width N]", env!("CARGO_PKG_VERSION"));
             exit(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drive_letter_stays_in_the_path_even_with_an_equals_sign_in_the_name() {
+        let (p, rest) = split_spec("C:\\audio\\take=1.wav:gain=0.8:mute");
+        assert_eq!(p, "C:\\audio\\take=1.wav");
+        assert_eq!(rest, vec!["gain=0.8", "mute"]);
+        let (p, rest) = split_spec("D:/music/a.wav:start=2");
+        assert_eq!((p.as_str(), rest), ("D:/music/a.wav", vec!["start=2"]));
+    }
+
+    #[test]
+    fn ordinary_specs_split_as_before() {
+        let (p, rest) = split_spec("a.wav:gain=0.5");
+        assert_eq!((p.as_str(), rest), ("a.wav", vec!["gain=0.5"]));
+        // A file called just "x" followed by an option is not a drive letter.
+        let (p, rest) = split_spec("x:gain=0.5");
+        assert_eq!((p.as_str(), rest), ("x", vec!["gain=0.5"]));
+        let (p, rest) = split_spec("x:mute");
+        assert_eq!((p.as_str(), rest), ("x", vec!["mute"]));
+        assert_eq!(split_spec("plain.wav").1.len(), 0);
+    }
+
+    #[test]
+    fn the_last_wave_column_always_sees_the_last_frame() {
+        // Many lengths and widths, because only some of them hit the rounding problem (15 and 11, for one).
+        for len in 10usize..300 {
+            for width in 2usize..90 {
+                if width > len {
+                    continue;
+                }
+                let mut frames = vec![[0.0f32; 2]; len];
+                frames[len - 1] = [0.9, 0.9]; // a spike on the very last frame
+                let (_, maxs) = wave_columns(Arc::new(frames), width);
+                assert!(maxs[width - 1] >= 0.9, "len {len}, width {width}: last frame missed");
+            }
         }
     }
 }

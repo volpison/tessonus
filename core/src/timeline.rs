@@ -123,8 +123,9 @@ impl TimelineModel {
 }
 
 pub fn format_time(seconds: f64) -> String {
-    let s = seconds.max(0.0);
-    format!("{:02}:{:06.3}", (s / 60.0) as u32, s % 60.0)
+    // Round to whole milliseconds first, so 59.9996 s reads 01:00.000 and never 00:60.000.
+    let ms = (seconds.max(0.0) * 1000.0).round() as u64;
+    format!("{:02}:{:02}.{:03}", ms / 60_000, ms / 1000 % 60, ms % 1000)
 }
 
 #[cfg(test)]
@@ -195,5 +196,16 @@ mod tests {
     #[test]
     fn clocks() {
         assert_eq!(format_time(75.4), "01:15.400");
+    }
+
+    #[test]
+    fn format_time_rolls_over_instead_of_showing_sixty_seconds() {
+        assert_eq!(format_time(0.0), "00:00.000");
+        assert_eq!(format_time(2.347), "00:02.347");
+        assert_eq!(format_time(59.999), "00:59.999");
+        assert_eq!(format_time(59.9996), "01:00.000");
+        assert_eq!(format_time(119.9999), "02:00.000");
+        assert_eq!(format_time(3725.5), "62:05.500");
+        assert_eq!(format_time(-1.0), "00:00.000");
     }
 }

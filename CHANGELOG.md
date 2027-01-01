@@ -5,6 +5,8 @@ What changed for users, newest first. Format: [Keep a Changelog](https://keepach
 ## [Unreleased]
 
 ### Fixed
+- The command-line tool checks its inputs: absurd or infinite times (`start=inf`) give a clear message instead of a crash, a Windows path with `=` in the file name works, and a mix too long for a WAV file (over about 4 hours) is refused before it is built.
+- The time display rolls over correctly (`01:00.000`, not `00:60.000`), and `rustrack wave` always shows the last frame in its last column.
 - A track's level meter now shows the sum of overlapping clips (for example during a crossfade), as you hear it, not only the loudest single clip.
 - Removing the last track while playing stops playback instead of leaving it on "playing".
 - Playback now stops at the very end of the project even when the last block ends exactly there.
