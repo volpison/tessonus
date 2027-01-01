@@ -396,14 +396,17 @@ fn pick<'a, T>(forward: bool, new: &'a T, old: &'a T) -> &'a T {
 
 /// Applying (or reversing) an undo record to the engine.
 impl Executor for Engine {
-    fn execute(&mut self, kind: &Kind, forward: bool) {
+    fn execute(&mut self, kind: &mut Kind, forward: bool) {
+        let adding_kind = matches!(kind, Kind::AddTrack { .. });
         match kind {
             Kind::AddTrack { track, index } | Kind::RemoveTrack { track, index } => {
-                let adding = matches!(kind, Kind::AddTrack { .. }) == forward;
-                if adding {
+                if adding_kind == forward {
                     self.insert_track(*index, track.clone());
-                } else {
-                    self.remove_track(track.id);
+                } else if let Some((at, live)) = self.remove_track(track.id) {
+                    // Keep the track as it is now (mute, solo and so on), not as it was when the
+                    // record was made, so that redoing or undoing puts back what the user had.
+                    *track = live;
+                    *index = at;
                 }
             }
             Kind::Rename { id, old, new } => {

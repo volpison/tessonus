@@ -209,4 +209,28 @@ mod tests {
         assert!(!s.split_at_playhead(a));
         assert!(!s.history.undo_label().unwrap().contains("Split"));
     }
+
+    #[test]
+    fn undo_and_redo_of_a_track_keep_its_current_mute_and_solo() {
+        let mut s = Session::new(48_000);
+        let id = s.add_track("a", Arc::new(vec![[0.5, 0.5]; 1000]));
+        // Mute and solo are set by the window without an undo step.
+        s.engine.track_mut(id).unwrap().muted = true;
+        s.engine.track_mut(id).unwrap().solo = true;
+        assert!(s.undo()); // the track goes away
+        assert!(s.engine.track(id).is_none());
+        assert!(s.redo()); // and comes back as it was when it went away
+        let t = s.engine.track(id).unwrap();
+        assert!(t.muted && t.solo);
+
+        // The same for a removal: undo puts back the state at the time of removal.
+        s.engine.track_mut(id).unwrap().muted = false;
+        s.remove_track(id);
+        assert!(s.undo());
+        assert!(!s.engine.track(id).unwrap().muted);
+        s.engine.track_mut(id).unwrap().muted = true; // changed after the undo
+        assert!(s.redo()); // removed again
+        assert!(s.undo()); // and back: still muted
+        assert!(s.engine.track(id).unwrap().muted);
+    }
 }
