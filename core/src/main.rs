@@ -44,14 +44,19 @@ fn peak_db(frames: &[Frame]) -> f32 {
 }
 
 // ------------------------------------------------------------------ mix
-fn apply_spec(s: &mut Session, spec: &str) -> u64 {
+/// Splits "file.wav:gain=0.8" into the path and the options, keeping a Windows drive letter ("C:\\x.wav") in the path.
+fn split_spec(spec: &str) -> (String, Vec<&str>) {
     let mut parts = spec.split(':');
-    // allow "C:\path" style drive letters: re-join if the first piece is a single letter
     let mut path = parts.next().unwrap_or("").to_string();
     let mut rest: Vec<&str> = parts.collect();
     if path.len() == 1 && !rest.is_empty() && !rest[0].contains('=') && !matches!(rest[0], "mute" | "solo") {
         path = format!("{path}:{}", rest.remove(0));
     }
+    (path, rest)
+}
+
+fn apply_spec(s: &mut Session, spec: &str) -> u64 {
+    let (path, rest) = split_spec(spec);
     let src = load(&path, s.engine.rate);
     let name = std::path::Path::new(&path).file_stem().and_then(|n| n.to_str()).unwrap_or("track").to_string();
     let len = src.len();
@@ -101,6 +106,14 @@ fn cmd_mix(args: &[String]) {
     }
     if specs.is_empty() {
         die("mix needs at least one audio file");
+    }
+    if let Some(o) = &out {
+        // Never overwrite a source file: compare real paths, so "./a.wav" and "a.wav" match.
+        let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+        let target = real(o);
+        if specs.iter().any(|sp| real(&split_spec(sp).0) == target) {
+            die(format!("{o} is also an input; choose a different output file so the source is not overwritten"));
+        }
     }
     let mut s = Session::new(RATE);
     s.set_tempo(bpm);
