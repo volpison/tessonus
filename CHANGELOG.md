@@ -4,6 +4,11 @@ What changed for users, newest first. Format: [Keep a Changelog](https://keepach
 
 ## [Unreleased]
 
+### Fixed
+- Splitting a clip in the middle of a fade no longer changes how it sounds. The fade now continues across both pieces.
+- A clip trimmed down to its shortest length can be stretched out again.
+- The command-line tool no longer overwrites a source file when it is also named as the output, and no longer crashes on a damaged WAV header.
+
 ### Added
 - 6/8 next to 4/4 and 3/4. The grid, the bar and beat counter and the metronome accent follow the time signature.
 
