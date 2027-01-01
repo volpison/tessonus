@@ -67,6 +67,16 @@ impl Session {
         }
     }
 
+    /// Master volume as one undo step.
+    pub fn set_master_gain(&mut self, new: f32) {
+        let new = Engine::clamp_master_gain(new);
+        let old = self.engine.master_gain();
+        if old == new {
+            return;
+        }
+        self.history.push(&mut self.engine, "Master volume", Kind::Master { old, new }, true);
+    }
+
     pub fn set_volume(&mut self, id: u64, new: f32) {
         if let Some(t) = self.engine.track(id) {
             let old = t.gain;
@@ -363,5 +373,23 @@ mod tests {
         assert!(!s.move_clip(id, c, 100));
         assert!(!s.delete_clip(id, c.id));
         assert!(s.engine.track(id).unwrap().clips.is_empty());
+    }
+
+    #[test]
+    fn master_volume_is_one_undo_step_and_respects_the_limits() {
+        let mut s = Session::new(48_000);
+        s.set_master_gain(0.5);
+        assert_eq!(s.engine.master_gain(), 0.5);
+        s.set_master_gain(0.5); // nothing changed: no second step
+        s.set_master_gain(5.0); // clamped to 2.0
+        assert_eq!(s.engine.master_gain(), 2.0);
+        s.set_master_gain(2.0); // already 2.0
+        assert!(s.undo());
+        assert_eq!(s.engine.master_gain(), 0.5);
+        assert!(s.undo());
+        assert_eq!(s.engine.master_gain(), 1.0);
+        assert!(!s.undo());
+        assert!(s.redo());
+        assert_eq!(s.engine.master_gain(), 0.5);
     }
 }
