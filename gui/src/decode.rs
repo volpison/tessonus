@@ -55,7 +55,9 @@ fn decode_symphonia(path: &Path) -> Result<(u32, Vec<Frame>), String> {
         let packet = match format.next_packet() {
             Ok(p) => p,
             Err(Error::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break, // normal end of stream
-            Err(Error::ResetRequired) => break,
+            // The stream changed (for example chained Ogg files). Stopping here would silently cut
+            // the file short, so report it and let the ffmpeg fallback read the whole file.
+            Err(Error::ResetRequired) => return Err("the file is made of several streams in a row".into()),
             Err(e) => return Err(e.to_string()),
         };
         if packet.track_id() != track_id {
@@ -64,6 +66,10 @@ fn decode_symphonia(path: &Path) -> Result<(u32, Vec<Frame>), String> {
         match decoder.decode(&packet) {
             Ok(decoded) => {
                 let spec = *decoded.spec();
+                if rate != 0 && spec.rate != rate {
+                    // One resampling for the whole file would play part of it at the wrong speed.
+                    return Err(format!("the sample rate changes inside the file ({rate} Hz, then {} Hz)", spec.rate));
+                }
                 rate = spec.rate;
                 let ch = spec.channels.count().max(1);
                 if buffer.as_ref().map_or(true, |b| b.capacity() < decoded.capacity() * ch) {
