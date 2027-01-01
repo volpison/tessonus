@@ -162,8 +162,12 @@ impl Engine {
     pub fn bpm(&self) -> f32 {
         self.bpm
     }
+    /// The tempo as the engine will keep it (between 20 and 300 quarter notes a minute).
+    pub fn clamp_bpm(bpm: f32) -> f32 {
+        bpm.clamp(20.0, 300.0)
+    }
     pub fn set_bpm(&mut self, bpm: f32) {
-        self.bpm = bpm.clamp(20.0, 300.0);
+        self.bpm = Self::clamp_bpm(bpm);
     }
     pub fn frames_per_beat(&self) -> f64 {
         self.signature.seconds_per_beat(self.bpm as f64) * self.rate as f64
@@ -192,11 +196,15 @@ impl Engine {
     pub fn loop_region(&self) -> Option<(usize, usize)> {
         self.loop_region
     }
-    pub fn set_loop_region(&mut self, region: Option<(usize, usize)>) {
-        self.loop_region = region.and_then(|(a, b)| {
+    /// The region as the engine will keep it: ends in order, and `None` if it is empty.
+    pub fn normalized_loop_region(region: Option<(usize, usize)>) -> Option<(usize, usize)> {
+        region.and_then(|(a, b)| {
             let (a, b) = if a <= b { (a, b) } else { (b, a) };
             (b > a).then_some((a, b))
-        });
+        })
+    }
+    pub fn set_loop_region(&mut self, region: Option<(usize, usize)>) {
+        self.loop_region = Self::normalized_loop_region(region);
     }
 
     // ---- transport
@@ -271,7 +279,43 @@ impl Engine {
                     p[ti][1] = p[ti][1].max(pr);
                 }
             }
+            if let Some(p) = peaks.as_mut() {
+                // Where clips of one track overlap (crossfades) their sum is what is heard.
+                if Self::clips_overlap_in(t, pos, end_pos) {
+                    p[ti] = Self::summed_peak(t, pos, end_pos, lg, rg);
+                }
+            }
         }
+    }
+
+    /// True if two clips of the track both sound somewhere in `[pos, end_pos)` at the same time.
+    fn clips_overlap_in(t: &Track, pos: usize, end_pos: usize) -> bool {
+        let inside = |c: &&Clip| c.start < end_pos && c.end() > pos;
+        t.clips.iter().filter(inside).enumerate().any(|(i, a)| {
+            t.clips.iter().filter(inside).skip(i + 1).any(|b| a.start < b.end() && b.start < a.end())
+        })
+    }
+
+    /// Peak (left, right) of the track's own signal, clips added together, in `[pos, end_pos)`.
+    fn summed_peak(t: &Track, pos: usize, end_pos: usize, lg: f32, rg: f32) -> [f32; 2] {
+        let (mut pl, mut pr) = (0.0f32, 0.0f32);
+        for f in pos..end_pos {
+            let (mut l, mut r) = (0.0f32, 0.0f32);
+            for c in &t.clips {
+                if f < c.start || f >= c.end() {
+                    continue;
+                }
+                let i = f - c.start;
+                if let Some(x) = t.source.get(c.offset + i) {
+                    let g = if c.touches_fade(i, i + 1) { c.gain_at(i) } else { 1.0 };
+                    l += x[0] * lg * g;
+                    r += x[1] * rg * g;
+                }
+            }
+            pl = pl.max(l.abs());
+            pr = pr.max(r.abs());
+        }
+        [pl, pr]
     }
 
     fn click_range(&self, buf: &mut [Frame], pos: usize) {
@@ -304,7 +348,11 @@ impl Engine {
         self.master_meter[0] *= METER_DECAY;
         self.master_meter[1] *= METER_DECAY;
         let total = self.total_frames();
-        if !self.playing || total == 0 || out.is_empty() {
+        if self.playing && total == 0 {
+            // The last clip or track was removed while playing: there is nothing left to play.
+            self.playing = false;
+        }
+        if !self.playing || out.is_empty() {
             return;
         }
 
@@ -371,6 +419,9 @@ impl Engine {
             f[1] = f[1].clamp(-1.0, 1.0);
         }
         self.position = pos;
+        if !looping && pos >= total {
+            self.playing = false; // the block ended exactly at the end of the project
+        }
         self.peak_scratch = peaks;
         self.click_scratch = click;
     }
@@ -719,5 +770,56 @@ mod tests {
         e.play().unwrap();
         let out = play_block(&mut e, 512);
         assert!((out[99][0] - 0.5).abs() < 1e-6 && out[100][0] == 0.0);
+    }
+
+    #[test]
+    fn the_track_meter_shows_overlapping_clips_added_together() {
+        let mut e = Engine::new(48000);
+        let id = e.add_track("t", constant(0.4, 1000));
+        let a = e.track(id).unwrap().clips[0];
+        let b = Clip { id: crate::clips::next_id(), ..a }; // the same region again, on top
+        e.set_clips(id, vec![a, b]);
+        e.play().unwrap();
+        let out = play_block(&mut e, 100);
+        assert!((out[0][0] - 0.8).abs() < 1e-5); // what is heard
+        assert!((e.track(id).unwrap().meter[0] - 0.8).abs() < 1e-5); // what the meter shows
+    }
+
+    #[test]
+    fn a_single_clip_still_meters_as_before() {
+        let (mut e, id) = engine_with(0.4, 1000);
+        e.play().unwrap();
+        play_block(&mut e, 100);
+        assert!((e.track(id).unwrap().meter[0] - 0.4).abs() < 1e-5);
+    }
+
+    #[test]
+    fn removing_the_last_track_while_playing_stops_the_transport() {
+        let (mut e, id) = engine_with(0.25, 4800);
+        e.play().unwrap();
+        play_block(&mut e, 64);
+        assert!(e.is_playing());
+        e.remove_track(id);
+        let out = play_block(&mut e, 64);
+        assert!(!e.is_playing());
+        assert!(out.iter().all(|f| *f == [0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_block_that_ends_exactly_at_the_end_stops_playback() {
+        let (mut e, _) = engine_with(0.25, 480);
+        e.play().unwrap();
+        play_block(&mut e, 480);
+        assert!(!e.is_playing());
+        assert_eq!(e.position(), 480);
+    }
+
+    #[test]
+    fn an_empty_buffer_changes_nothing() {
+        let (mut e, _) = engine_with(0.25, 480);
+        e.play().unwrap();
+        play_block(&mut e, 0);
+        assert!(e.is_playing());
+        assert_eq!(e.position(), 0);
     }
 }
