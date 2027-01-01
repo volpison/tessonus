@@ -60,6 +60,9 @@ impl Session {
     pub fn rename(&mut self, id: u64, new: &str) {
         if let Some(t) = self.engine.track(id) {
             let old = t.name.clone();
+            if old == new {
+                return;
+            }
             self.history.push(&mut self.engine, "Rename track", Kind::Rename { id, old, new: new.into() }, true);
         }
     }
@@ -67,6 +70,9 @@ impl Session {
     pub fn set_volume(&mut self, id: u64, new: f32) {
         if let Some(t) = self.engine.track(id) {
             let old = t.gain;
+            if old == new {
+                return;
+            }
             self.history.push(&mut self.engine, "Volume", Kind::Volume { id, old, new }, true);
         }
     }
@@ -74,12 +80,19 @@ impl Session {
     pub fn set_pan(&mut self, id: u64, new: f32) {
         if let Some(t) = self.engine.track(id) {
             let old = t.pan;
+            if old == new {
+                return;
+            }
             self.history.push(&mut self.engine, "Pan", Kind::Pan { id, old, new }, true);
         }
     }
 
     pub fn set_tempo(&mut self, new: f32) {
         let old = self.engine.bpm();
+        let new = Engine::clamp_bpm(new);
+        if old == new {
+            return;
+        }
         self.history.push(&mut self.engine, "Change tempo", Kind::Tempo { old, new }, true);
     }
 
@@ -92,6 +105,10 @@ impl Session {
 
     pub fn set_loop_region(&mut self, new: Option<(usize, usize)>) {
         let old = self.engine.loop_region();
+        let new = Engine::normalized_loop_region(new);
+        if old == new {
+            return;
+        }
         self.history.push(&mut self.engine, "Loop region", Kind::LoopRegion { old, new }, true);
     }
 
@@ -99,6 +116,9 @@ impl Session {
     pub fn edit_clips(&mut self, id: u64, label: &str, new: Vec<Clip>) {
         if let Some(t) = self.engine.track(id) {
             let old = t.clips.clone();
+            if old == new {
+                return;
+            }
             self.history.push(&mut self.engine, label, Kind::Clips { id, old, new }, true);
         }
     }
@@ -232,5 +252,52 @@ mod tests {
         assert!(s.redo()); // removed again
         assert!(s.undo()); // and back: still muted
         assert!(s.engine.track(id).unwrap().muted);
+    }
+
+    #[test]
+    fn setting_the_same_value_again_records_nothing_and_keeps_redo() {
+        let mut s = Session::new(48_000);
+        let id = s.add_track("a", src(0.3, 1000));
+        s.set_volume(id, 0.5);
+        assert!(s.undo()); // volume is back to 1.0 and a redo is waiting
+        assert_eq!(s.history.redo_label(), Some("Volume"));
+
+        // None of these change anything, so none may touch the redo.
+        s.set_volume(id, 1.0);
+        s.set_pan(id, 0.0);
+        s.rename(id, "a");
+        let bpm = s.engine.bpm();
+        s.set_tempo(bpm);
+        s.set_loop_region(None);
+        s.set_loop_region(Some((100, 100))); // an empty region is the same as none
+        let clips = s.engine.track(id).unwrap().clips.clone();
+        s.edit_clips(id, "Nothing", clips);
+
+        assert_eq!(s.history.redo_label(), Some("Volume"));
+        assert!(s.redo());
+        assert_eq!(s.engine.track(id).unwrap().gain, 0.5);
+    }
+
+    #[test]
+    fn a_tempo_outside_the_limits_counts_as_the_limit() {
+        let mut s = Session::new(48_000);
+        let before = s.engine.bpm();
+        s.set_tempo(1000.0);
+        assert_eq!(s.engine.bpm(), 300.0);
+        s.set_tempo(300.0); // already 300: no second record
+        assert!(s.undo());
+        assert_eq!(s.engine.bpm(), before);
+        assert!(!s.undo());
+    }
+
+    #[test]
+    fn a_loop_region_given_backwards_is_compared_in_order() {
+        let mut s = Session::new(48_000);
+        s.set_loop_region(Some((500, 100)));
+        assert_eq!(s.engine.loop_region(), Some((100, 500)));
+        s.set_loop_region(Some((100, 500))); // the same region
+        assert!(s.undo());
+        assert_eq!(s.engine.loop_region(), None);
+        assert!(!s.undo());
     }
 }

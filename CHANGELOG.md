@@ -5,6 +5,10 @@ What changed for users, newest first. Format: [Keep a Changelog](https://keepach
 ## [Unreleased]
 
 ### Fixed
+- A track's level meter now shows the sum of overlapping clips (for example during a crossfade), as you hear it, not only the loudest single clip.
+- Removing the last track while playing stops playback instead of leaving it on "playing".
+- Playback now stops at the very end of the project even when the last block ends exactly there.
+- Setting something to the value it already has (tempo, volume, pan, name, loop region, clips) no longer adds an undo step or erases what you could redo.
 - Splitting a clip in the middle of a fade no longer changes how it sounds. The fade now continues across both pieces.
 - A clip trimmed down to its shortest length can be stretched out again.
 - The command-line tool no longer overwrites a source file when it is also named as the output, and no longer crashes on a damaged WAV header.
