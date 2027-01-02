@@ -194,6 +194,9 @@ struct App {
     loop_anchor: Option<f64>,
     loop_preview: Option<(f64, f64)>,
     last_pos: usize,
+    was_playing: bool,
+    skipped_at_play: u64,
+    skipped_since_play: u64,
     path_text: String,
     status: String,
     loader: loader::Loader,
@@ -240,6 +243,9 @@ impl App {
             loop_anchor: None,
             loop_preview: None,
             last_pos: 0,
+            was_playing: false,
+            skipped_at_play: 0,
+            skipped_since_play: 0,
             path_text: String::new(),
             status,
             loader,
@@ -285,8 +291,14 @@ impl App {
             match a {
                 Action::Play => {
                     s.engine.master_clipped = false;
-                    if let Err(e) = s.engine.play() {
-                        self.status = e;
+                    match s.engine.play() {
+                        Ok(()) => {
+                            // Start counting skipped blocks from here, not from the first frame
+                            // that shows playback, so none in between is missed.
+                            self.skipped_at_play = self._out.as_ref().map_or(0, |o| o.skipped_blocks());
+                            self.skipped_since_play = 0;
+                        }
+                        Err(e) => self.status = e,
                     }
                 }
                 Action::Pause => s.engine.pause(),
@@ -487,6 +499,10 @@ impl App {
                 actions.push(Action::Load(PathBuf::from(typed)));
             }
         });
+        if self.skipped_since_play > 0 {
+            let text = format!("Audio blocks skipped since Play: {} (the window was busy at that moment)", self.skipped_since_play);
+            ui.colored_label(Color32::from_rgb(240, 170, 80), text);
+        }
         if !self.status.is_empty() {
             let bad = self.status.contains("rror") || self.status.contains(':') || self.status.contains("No ");
             ui.colored_label(if bad { Color32::from_rgb(255, 120, 100) } else { Color32::from_gray(190) }, &self.status);
@@ -766,6 +782,15 @@ impl eframe::App for App {
         // the audio of a track that was undone away (or whose removal can no longer be undone) can
         // be freed. If such a track comes back, its waveform is rebuilt the first time it is drawn.
         self.peaks.retain(|id, _| view.tracks.iter().any(|t| t.id == *id));
+        // Blocks the audio thread had to skip because this window held the session, counted from
+        // the moment Play succeeded (the baseline is set there, see `apply`). It is updated while
+        // playing and once more in the frame where playback has just stopped, so the last stretch
+        // is not lost; it is then kept, so it can be read after Stop.
+        if view.playing || self.was_playing {
+            let skipped = self._out.as_ref().map_or(0, |o| o.skipped_blocks());
+            self.skipped_since_play = skipped.saturating_sub(self.skipped_at_play);
+        }
+        self.was_playing = view.playing;
         let mut actions: Vec<Action> = Vec::new();
 
         for p in ctx.input(|i| i.raw.dropped_files.iter().filter_map(|d| d.path.clone()).collect::<Vec<_>>()) {
