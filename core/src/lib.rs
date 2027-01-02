@@ -8,6 +8,7 @@
 //! * [`meter`]    time signature maths
 //! * [`offline`]  a silent sound card: play an engine in blocks and keep the audio
 //! * [`peaks`]    zoomable waveform pyramid
+//! * [`queue`]    a lock-free, allocation-free queue between two threads
 //! * [`history`]  undo/redo of data commands
 //! * [`timeline`] zoom / scroll / grid / snap math for a future GUI
 //! * [`wav`]      WAV import/export
@@ -22,6 +23,7 @@ pub mod history;
 pub mod meter;
 pub mod offline;
 pub mod peaks;
+pub mod queue;
 pub mod timeline;
 pub mod wav;
 

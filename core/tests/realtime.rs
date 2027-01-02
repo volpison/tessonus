@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use tessonus_core::clips::Clip;
 use tessonus_core::engine::{Engine, Frame};
+use tessonus_core::queue::queue;
 
 thread_local! {
     // `const` initial value: reading it never allocates, which it must not inside the allocator.
@@ -106,4 +107,22 @@ fn the_first_block_after_adding_a_track_does_not_allocate() {
     e.add_track("late", source(10_000));
     let events = events_during(|| e.render(&mut block));
     assert_eq!(events, 0, "Engine::render touched the allocator");
+}
+
+#[test]
+fn pushing_and_popping_does_not_allocate() {
+    // Everything is allocated when the queue is made; after that neither end touches the allocator.
+    let (mut tx, mut rx) = queue::<[f32; 4]>(64);
+    let events = events_during(|| {
+        for i in 0..10_000 {
+            tx.push([i as f32; 4]).unwrap();
+            assert_eq!(rx.pop(), Some([i as f32; 4]));
+        }
+        assert_eq!(rx.pop(), None);
+        for i in 0..tx.capacity() {
+            tx.push([i as f32; 4]).unwrap();
+        }
+        assert!(tx.push([0.0; 4]).is_err()); // a full queue does not grow
+    });
+    assert_eq!(events, 0, "the queue touched the allocator");
 }
