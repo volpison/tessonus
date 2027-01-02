@@ -148,6 +148,26 @@ struct ClipDrag {
     new_start: usize,
 }
 
+/// A count of the audio thread's trouble shown "since Play": the baseline is taken when Play
+/// succeeds, so everything after it counts, and the number stays after Stop so it can be read.
+#[derive(Default)]
+struct SincePlay {
+    at_play: u64,
+    since: u64,
+}
+
+impl SincePlay {
+    /// `total` is the counter's value at the moment Play succeeded.
+    fn start(&mut self, total: u64) {
+        self.at_play = total;
+        self.since = 0;
+    }
+
+    fn update(&mut self, total: u64) {
+        self.since = total.saturating_sub(self.at_play);
+    }
+}
+
 /// How many added names and how many different errors one status line shows in full.
 const SHOWN_NAMES: usize = 4;
 const SHOWN_ERRORS: usize = 2;
@@ -195,8 +215,8 @@ struct App {
     loop_preview: Option<(f64, f64)>,
     last_pos: usize,
     was_playing: bool,
-    skipped_at_play: u64,
-    skipped_since_play: u64,
+    skipped: SincePlay,
+    slow: SincePlay,
     path_text: String,
     status: String,
     loader: loader::Loader,
@@ -244,8 +264,8 @@ impl App {
             loop_preview: None,
             last_pos: 0,
             was_playing: false,
-            skipped_at_play: 0,
-            skipped_since_play: 0,
+            skipped: SincePlay::default(),
+            slow: SincePlay::default(),
             path_text: String::new(),
             status,
             loader,
@@ -295,8 +315,11 @@ impl App {
                         Ok(()) => {
                             // Start counting skipped blocks from here, not from the first frame
                             // that shows playback, so none in between is missed.
-                            self.skipped_at_play = self._out.as_ref().map_or(0, |o| o.skipped_blocks());
-                            self.skipped_since_play = 0;
+                            if let Some(o) = &self._out {
+                                self.skipped.start(o.skipped_blocks());
+                                self.slow.start(o.slow_blocks());
+                                o.reset_worst();
+                            }
                         }
                         Err(e) => self.status = e,
                     }
@@ -499,8 +522,16 @@ impl App {
                 actions.push(Action::Load(PathBuf::from(typed)));
             }
         });
-        if self.skipped_since_play > 0 {
-            let text = format!("Audio blocks skipped since Play: {} (the window was busy at that moment)", self.skipped_since_play);
+        if self.skipped.since > 0 {
+            let text = format!("Audio blocks skipped since Play: {} (the window was busy at that moment)", self.skipped.since);
+            ui.colored_label(Color32::from_rgb(240, 170, 80), text);
+        }
+        if self.slow.since > 0 {
+            let worst = self._out.as_ref().map_or(0, |o| o.worst_percent());
+            let text = format!(
+                "Slow audio blocks since Play: {} (making the sound took longer than the sound lasts; the slowest used {worst}% of its time)",
+                self.slow.since
+            );
             ui.colored_label(Color32::from_rgb(240, 170, 80), text);
         }
         if !self.status.is_empty() {
@@ -787,8 +818,10 @@ impl eframe::App for App {
         // playing and once more in the frame where playback has just stopped, so the last stretch
         // is not lost; it is then kept, so it can be read after Stop.
         if view.playing || self.was_playing {
-            let skipped = self._out.as_ref().map_or(0, |o| o.skipped_blocks());
-            self.skipped_since_play = skipped.saturating_sub(self.skipped_at_play);
+            if let Some(o) = &self._out {
+                self.skipped.update(o.skipped_blocks());
+                self.slow.update(o.slow_blocks());
+            }
         }
         self.was_playing = view.playing;
         let mut actions: Vec<Action> = Vec::new();
@@ -881,7 +914,21 @@ fn run() -> eframe::Result<()> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{import_summary, start_failure_text};
+    use super::{import_summary, start_failure_text, SincePlay};
+
+    #[test]
+    fn since_play_counts_from_the_baseline_and_keeps_the_last_value() {
+        let mut c = SincePlay::default();
+        c.start(7); // 7 happened before Play
+        c.update(7);
+        assert_eq!(c.since, 0);
+        c.update(9);
+        assert_eq!(c.since, 2);
+        c.start(9); // the next Play starts again from zero
+        assert_eq!(c.since, 0);
+        c.update(12);
+        assert_eq!(c.since, 3);
+    }
 
     #[test]
     fn a_graphics_failure_says_what_to_do() {
