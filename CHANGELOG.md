@@ -5,6 +5,7 @@ What changed for users, newest first. Format: [Keep a Changelog](https://keepach
 ## [Unreleased]
 
 ### Fixed
+- The window no longer freezes while a file is being opened. Files open in the background, the status line says "Opening N files…", and the tracks appear as each file is ready, in the order you gave them. Playback and editing keep working meanwhile.
 - The memory used by a track's waveform is freed when the track is removed and the removal can no longer be undone, instead of being kept until you quit.
 - Dragging the master volume slider can now be undone and redone, in one step per drag, like the track sliders.
 - When you add several files at once and one of them cannot be opened, the status line now shows both what was added and why the other file failed, instead of hiding the error.

@@ -18,6 +18,7 @@
 
 mod audio_out;
 mod decode;
+mod loader;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -172,6 +173,8 @@ struct App {
     last_pos: usize,
     path_text: String,
     status: String,
+    loader: loader::Loader,
+    batch: loader::Batch,
 }
 
 /// Paths pasted from Explorer ("Copy as path") come wrapped in quotes.
@@ -199,7 +202,9 @@ fn draw_meter(painter: &egui::Painter, rect: Rect, m: [f32; 2]) {
 }
 
 impl App {
-    fn new(session: Arc<Mutex<Session>>, out: Option<audio_out::Output>, rate: u32, status: String) -> App {
+    fn new(ctx: egui::Context, session: Arc<Mutex<Session>>, out: Option<audio_out::Output>, rate: u32, status: String) -> App {
+        // The worker decodes at the audio device's rate and asks the window to redraw when a file is done.
+        let loader = loader::Loader::new(move |p| decode::load(p, rate), move || ctx.request_repaint());
         App {
             session,
             _out: out,
@@ -214,6 +219,8 @@ impl App {
             last_pos: 0,
             path_text: String::new(),
             status,
+            loader,
+            batch: loader::Batch::default(),
         }
     }
 
@@ -221,31 +228,36 @@ impl App {
         (secs.max(0.0) * self.rate as f64).round() as usize
     }
 
-    // ---------------------------------------------------------------- apply
-    fn apply(&mut self, actions: Vec<Action>) {
-        // Decode files before taking the lock: it can be slow and must not stall audio.
-        let mut loaded = Vec::new();
-        let mut errors = Vec::new();
-        for a in &actions {
-            if let Action::Load(p) = a {
-                match decode::load(p, self.rate) {
+    /// Adds the tracks of the files the worker has finished. One status line is written when the
+    /// last file of the batch is in; until then the line says how many are still opening.
+    fn collect_loaded(&mut self) {
+        let finished = self.loader.poll();
+        if finished.is_empty() {
+            return;
+        }
+        {
+            let mut s = self.session.lock().unwrap();
+            for f in finished {
+                match f.result {
                     Ok(frames) => {
-                        let name = p.file_stem().and_then(|n| n.to_str()).unwrap_or("track").to_string();
-                        loaded.push((name, Arc::new(frames)));
+                        s.add_track(&f.name, Arc::new(frames));
+                        self.batch.added.push(f.name);
                     }
-                    Err(e) => errors.push(e),
+                    Err(e) => self.batch.errors.push(e),
                 }
             }
         }
+        self.status = if self.loader.pending() == 0 {
+            let (added, errors) = self.batch.take();
+            import_summary(&added, &errors)
+        } else {
+            loader::loading_text(self.loader.pending())
+        };
+    }
+
+    // ---------------------------------------------------------------- apply
+    fn apply(&mut self, actions: Vec<Action>) {
         let mut s = self.session.lock().unwrap();
-        let mut added = Vec::new();
-        for (name, src) in loaded {
-            s.add_track(&name, src);
-            added.push(name);
-        }
-        if !added.is_empty() || !errors.is_empty() {
-            self.status = import_summary(&added, &errors);
-        }
         for a in actions {
             match a {
                 Action::Play => {
@@ -324,7 +336,14 @@ impl App {
                     s.redo();
                 }
                 Action::ClearClip => s.engine.master_clipped = false,
-                Action::Load(_) => {}
+                Action::Load(p) => {
+                    // Decoding happens on the worker thread; `collect_loaded` adds the track.
+                    if self.loader.submit(p) {
+                        self.status = loader::loading_text(self.loader.pending());
+                    } else {
+                        self.status = "Cannot open files right now: restart Tessonus and try again".into();
+                    }
+                }
             }
         }
     }
@@ -753,6 +772,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| self.timeline(ui, &view, &mut actions));
 
         self.apply(actions);
+        self.collect_loaded();
         self.commit_gesture(ctx);
         if view.playing || self.origin.is_some() {
             ctx.request_repaint();
@@ -768,7 +788,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "RusTrack",
         options,
-        Box::new(|_cc| {
+        Box::new(|cc| {
             let device = audio_out::default_device();
             let rate = device.as_ref().map(|d| d.rate).unwrap_or(48_000);
             let session = Arc::new(Mutex::new(Session::new(rate)));
@@ -779,7 +799,7 @@ fn main() -> eframe::Result<()> {
                 },
                 Err(e) => (None, format!("No audio: {e}")),
             };
-            Ok(Box::new(App::new(session, out, rate, status)))
+            Ok(Box::new(App::new(cc.egui_ctx.clone(), session, out, rate, status)))
         }),
     )
 }

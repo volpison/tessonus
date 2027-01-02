@@ -92,3 +92,10 @@ Left out: promising parity with any other workstation. Revisit the order after t
 Decided: `gui/Cargo.lock` is in the repository, like `core/Cargo.lock`, and the CI job that compiles the window runs `cargo check --locked`.
 Why: Tessonus is an application. The lock file pins the exact versions of the window, sound and decoder libraries, so a build on your machine and a build in CI use the same code, and a new release of a library cannot break the build overnight. `--locked` makes CI fail if the lock file and `gui/Cargo.toml` ever disagree, instead of quietly changing versions.
 Left out: updating the libraries automatically. Update them on purpose, in a pull request of their own (`cargo update --manifest-path gui/Cargo.toml`).
+
+## Files are opened on a worker thread (2027-01)
+
+Decided: decoding a file runs on one background thread (`gui/src/loader.rs`). The window hands it paths, and each frame collects the files that are finished and adds their tracks itself. There is one worker, so files are added in the order they were given, and one status line is written when the whole batch is done.
+Why: decoding a long MP3 or an ffmpeg fallback can take seconds, and the window was frozen for all of it. The worker never touches the session or the audio callback, so the rule about the audio thread is not affected.
+A track is added to the undo history at the moment its file finishes, like any other edit. So a file that lands after you pressed Undo clears what you could have redone, and pressing Undo right after it lands removes it. Undo and Redo are not switched off while files open, because that would take away the editing the worker thread is there to allow.
+Left out: several workers (order and memory use get harder to keep simple), a progress bar and cancelling a load (the decoders do not report progress), and a reaction to the sound device changing rate while files are queued (files are decoded at the rate the program started with, as before).
