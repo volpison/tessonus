@@ -6,6 +6,7 @@
 //! * [`clips`]    clip model: split / trim / fade math
 //! * [`engine`]   transport, mixing, meters, metronome, loop, bounce
 //! * [`meter`]    time signature maths
+//! * [`offline`]  a silent sound card: play an engine in blocks and keep the audio
 //! * [`peaks`]    zoomable waveform pyramid
 //! * [`history`]  undo/redo of data commands
 //! * [`timeline`] zoom / scroll / grid / snap math for a future GUI
@@ -19,6 +20,7 @@ pub mod engine;
 pub mod ffmpeg;
 pub mod history;
 pub mod meter;
+pub mod offline;
 pub mod peaks;
 pub mod timeline;
 pub mod wav;
