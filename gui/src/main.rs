@@ -803,13 +803,41 @@ impl eframe::App for App {
     }
 }
 
-fn main() -> eframe::Result<()> {
+/// The name shown in the window title and in message boxes.
+const APP_NAME: &str = "RusTrack";
+
+/// What to tell the user when the window could not be opened. `details` is the error as the
+/// window library words it. The release program has no console, so this text is the only place the
+/// user can learn why nothing appeared.
+fn start_failure_text(details: &str) -> String {
+    let details = details.trim();
+    let lower = details.to_lowercase();
+    let graphics = lower.contains("opengl") || lower.contains("glutin") || lower.contains("graphics") || lower.contains("display");
+    let advice = if graphics {
+        "The graphics driver is probably not working or is out of date (this can happen after the driver crashed). Restart the computer or update the graphics driver, then start the program again."
+    } else {
+        "Close other programs and start it again. If it keeps happening, report it with the details below."
+    };
+    format!("{APP_NAME} could not open its window.\n\n{advice}\n\nDetails: {details}")
+}
+
+fn main() {
+    if let Err(e) = run() {
+        let text = start_failure_text(&e.to_string());
+        eprintln!("{text}");
+        // A message box, because a release build has no console to print to.
+        let _ = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(APP_NAME).set_description(text).show();
+        std::process::exit(1);
+    }
+}
+
+fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 640.0]).with_title("RusTrack"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 640.0]).with_title(APP_NAME),
         ..Default::default()
     };
     eframe::run_native(
-        "RusTrack",
+        APP_NAME,
         options,
         Box::new(|cc| {
             let device = audio_out::default_device();
@@ -828,7 +856,23 @@ fn main() -> eframe::Result<()> {
 }
 #[cfg(test)]
 mod tests {
-    use super::import_summary;
+    use super::{import_summary, start_failure_text};
+
+    #[test]
+    fn a_graphics_failure_says_what_to_do() {
+        let t = start_failure_text("egui_glow requires opengl 2.0+. ");
+        assert!(t.contains("graphics driver"));
+        assert!(t.contains("Restart the computer"));
+        assert!(t.contains("Details: egui_glow requires opengl 2.0+."));
+    }
+
+    #[test]
+    fn another_failure_still_says_what_to_do_and_keeps_the_details() {
+        let t = start_failure_text("something else broke");
+        assert!(!t.contains("graphics driver"));
+        assert!(t.contains("start it again"));
+        assert!(t.ends_with("Details: something else broke"));
+    }
 
     #[test]
     fn one_line_keeps_both_the_successes_and_the_failures() {
