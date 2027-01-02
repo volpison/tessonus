@@ -35,15 +35,38 @@ struct Inner<T> {
 // published that it is done with it). So no slot is ever touched by both sides at once.
 unsafe impl<T: Send> Sync for Inner<T> {}
 
+impl<T> Inner<T> {
+    /// Drops every value still queued. If one destructor panics, the rest are still dropped while
+    /// the panic unwinds, as `Vec` does. The cursor moves on before each destructor runs, so no
+    /// value is ever dropped twice.
+    fn drop_queued(&mut self) {
+        /// Only ever dropped while unwinding: it carries on with the values after the one that panicked.
+        struct Resume<'a, T>(&'a mut Inner<T>);
+        impl<T> Drop for Resume<'_, T> {
+            fn drop(&mut self) {
+                self.0.drop_queued();
+            }
+        }
+        loop {
+            let (head, tail) = (*self.head.get_mut(), *self.tail.get_mut());
+            if head == tail {
+                break;
+            }
+            *self.head.get_mut() = head.wrapping_add(1);
+            let mask = self.mask;
+            let guard = Resume(&mut *self);
+            // SAFETY: slots from head to tail hold values that were pushed and not yet popped
+            // (this one is now taken off that range, so it is dropped only here), and we have
+            // exclusive access because the last handle is being dropped.
+            unsafe { guard.0.slots[head & mask].get_mut().assume_init_drop() };
+            std::mem::forget(guard); // the destructor did not panic
+        }
+    }
+}
+
 impl<T> Drop for Inner<T> {
     fn drop(&mut self) {
-        let (mut head, tail) = (*self.head.get_mut(), *self.tail.get_mut());
-        while head != tail {
-            // SAFETY: slots from head to tail hold values that were pushed and not yet popped,
-            // and we have exclusive access because the last handle is being dropped.
-            unsafe { self.slots[head & self.mask].get_mut().assume_init_drop() };
-            head = head.wrapping_add(1);
-        }
+        self.drop_queued();
     }
 }
 
@@ -59,12 +82,17 @@ pub struct Receiver<T> {
 
 /// Makes a queue that holds at least `capacity` values (rounded up to a power of two, and at
 /// least 1). All memory is allocated here.
+///
+/// # Panics
+/// If `capacity` is so large that it cannot be rounded up to a power of two (above 2^63 on a
+/// 64-bit computer). It panics the same way in every build, rather than making a queue that can
+/// hold nothing.
 pub fn queue<T>(capacity: usize) -> (Sender<T>, Receiver<T>) {
     queue_from(capacity, 0)
 }
 
 fn queue_from<T>(capacity: usize, start: usize) -> (Sender<T>, Receiver<T>) {
-    let cap = capacity.max(1).next_power_of_two();
+    let cap = capacity.max(1).checked_next_power_of_two().expect("queue capacity is too large");
     let slots = (0..cap).map(|_| UnsafeCell::new(MaybeUninit::uninit())).collect::<Vec<_>>().into_boxed_slice();
     let inner = Arc::new(Inner { slots, mask: cap - 1, head: AtomicUsize::new(start), tail: AtomicUsize::new(start) });
     (Sender { inner: inner.clone() }, Receiver { inner })
@@ -160,6 +188,40 @@ mod tests {
             tx.push(i).unwrap();
         }
         assert!(tx.push(4).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "queue capacity is too large")]
+    fn a_capacity_that_cannot_be_rounded_up_is_refused_in_every_build() {
+        let _ = queue::<u8>(usize::MAX);
+    }
+
+    /// A value whose destructor panics (after counting itself), for the test below.
+    struct Bomb(Arc<AtomicUsize>);
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            if !thread::panicking() {
+                panic!("destructor failed");
+            }
+        }
+    }
+
+    #[test]
+    fn a_panicking_destructor_does_not_stop_the_rest_from_being_dropped_or_drop_any_twice() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let bombs = Arc::new(AtomicUsize::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (mut tx, rx) = queue_from(8, usize::MAX - 1); // also across the wrap
+        tx.push(Box::new(Bomb(bombs.clone())) as Box<dyn std::any::Any>).ok().unwrap();
+        for _ in 0..3 {
+            tx.push(Box::new(Counted(drops.clone())) as Box<dyn std::any::Any>).ok().unwrap();
+        }
+        drop(tx);
+        let result = catch_unwind(AssertUnwindSafe(|| drop(rx)));
+        assert!(result.is_err(), "the panic should reach the caller");
+        assert_eq!(bombs.load(Ordering::SeqCst), 1, "the panicking value is dropped once");
+        assert_eq!(drops.load(Ordering::SeqCst), 3, "the values after it are still dropped, once each");
     }
 
     /// Counts how many of its kind are dropped.

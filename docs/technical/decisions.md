@@ -108,7 +108,7 @@ Left out: a `rustrack` alias for the command (there are no users yet), and chang
 
 ## The queue to the audio thread is our own, in the core, with a little `unsafe` (2027-01)
 
-Decided: the queue that will carry edits to the audio thread is `core/src/queue.rs`: a fixed-size ring between one sender and one receiver, written with the standard library's atomics. It is the only `unsafe` code in the core, it is small (about 40 lines), and every `unsafe` block says why it is sound.
+Decided: the queue that will carry edits to the audio thread is `core/src/queue.rs`: a fixed-size ring between one sender and one receiver, written with the standard library's atomics. It is the only `unsafe` code in the core, it is small (about 50 lines), and every `unsafe` block says why it is sound.
 Why: the core must stay dependency-free and testable offline, and the window's lock file cannot be updated from a cloud session without network access, so a crate such as `rtrb` would have been untestable here. Standard-library channels are not an option: they can free memory on the receiving side, which the audio thread must not do.
 Risks, and what covers them: the tests run on x86, whose memory ordering hides some mistakes that ARM would show. The design follows the standard single-producer, single-consumer ring (release on publishing, acquire on reading, each side writes only its own counter), and it is tested for order, wrap-around, drops and two real threads. Run it under Miri or Loom before anything ships for ARM.
 Left out: a queue with several senders, a growing queue, and a way to wait for a value (the audio thread never waits).
