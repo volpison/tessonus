@@ -5,6 +5,7 @@ What changed for users, newest first. Format: [Keep a Changelog](https://keepach
 ## [Unreleased]
 
 ### Fixed
+- If the window cannot be opened (for example when the graphics driver has crashed or is missing OpenGL), a message box now says so and what to do, instead of the program silently doing nothing.
 - The status line after adding many files stays short: it names the first few files added, shows the first two different errors (an error repeated for the same file is shown once, with a count), and counts the rest ("and 3 more", "2 more files could not be opened") instead of filling the window with red text.
 - The window no longer freezes while a file is being opened. Files open in the background, the status line says "Opening N files…", and the tracks appear as each file is ready, in the order you gave them. Playback and editing keep working meanwhile.
 - The memory used by a track's waveform is freed when the track is removed and the removal can no longer be undone, instead of being kept until you quit.
