@@ -148,14 +148,37 @@ struct ClipDrag {
     new_start: usize,
 }
 
+/// How many added names and how many different errors one status line shows in full.
+const SHOWN_NAMES: usize = 4;
+const SHOWN_ERRORS: usize = 2;
+
 /// One status line for a batch of imports: what was added, then what could not be opened.
-/// A failure must not be hidden by another file's success.
+/// A failure must not be hidden by another file's success, but a long batch must not turn the line
+/// into a wall of text: the first few names and errors are shown, and the rest are counted.
 fn import_summary(added: &[String], errors: &[String]) -> String {
     let mut parts = Vec::new();
     if !added.is_empty() {
-        parts.push(format!("Added {}", added.join(", ")));
+        let mut text = format!("Added {}", added[..added.len().min(SHOWN_NAMES)].join(", "));
+        if added.len() > SHOWN_NAMES {
+            text.push_str(&format!(" and {} more", added.len() - SHOWN_NAMES));
+        }
+        parts.push(text);
     }
-    parts.extend(errors.iter().cloned());
+    // The same message for the same file (dropped twice, say) is shown once with a count.
+    let mut groups: Vec<(&String, usize)> = Vec::new();
+    for e in errors {
+        match groups.iter_mut().find(|(m, _)| *m == e) {
+            Some((_, n)) => *n += 1,
+            None => groups.push((e, 1)),
+        }
+    }
+    for (message, n) in groups.iter().take(SHOWN_ERRORS) {
+        parts.push(if *n > 1 { format!("{message} ({n} times)") } else { (*message).clone() });
+    }
+    let hidden: usize = groups.iter().skip(SHOWN_ERRORS).map(|(_, n)| n).sum();
+    if hidden > 0 {
+        parts.push(if hidden == 1 { "1 more file could not be opened".to_string() } else { format!("{hidden} more files could not be opened") });
+    }
     parts.join(".  ")
 }
 
@@ -814,5 +837,30 @@ mod tests {
         assert_eq!(import_summary(&added, &[]), "Added a, b");
         assert_eq!(import_summary(&[], &errors), "Cannot open c.ogg: no decoder");
         assert_eq!(import_summary(&added, &errors), "Added a, b.  Cannot open c.ogg: no decoder");
+    }
+
+    fn names(n: usize) -> Vec<String> {
+        (1..=n).map(|i| format!("t{i}")).collect()
+    }
+
+    #[test]
+    fn a_long_list_of_names_is_cut_and_counted() {
+        assert_eq!(import_summary(&names(4), &[]), "Added t1, t2, t3, t4");
+        assert_eq!(import_summary(&names(7), &[]), "Added t1, t2, t3, t4 and 3 more");
+    }
+
+    #[test]
+    fn the_same_error_is_shown_once_with_a_count() {
+        let e = "Cannot open x.mp3: no decoder".to_string();
+        assert_eq!(import_summary(&[], &[e.clone(), e.clone(), e.clone()]), "Cannot open x.mp3: no decoder (3 times)");
+    }
+
+    #[test]
+    fn extra_errors_are_counted_not_listed_and_none_is_lost() {
+        let errors: Vec<String> = (1..=5).map(|i| format!("Cannot open f{i}.mp3")).collect();
+        assert_eq!(import_summary(&[], &errors), "Cannot open f1.mp3.  Cannot open f2.mp3.  3 more files could not be opened");
+        let mut six = errors.clone();
+        six.truncate(3);
+        assert_eq!(import_summary(&names(1), &six), "Added t1.  Cannot open f1.mp3.  Cannot open f2.mp3.  1 more file could not be opened");
     }
 }
