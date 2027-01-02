@@ -46,7 +46,7 @@ impl Loader {
                 let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or("track").to_string();
                 // A decoder that panics must not leave the window waiting for this file forever.
                 let result = catch_unwind(AssertUnwindSafe(|| decode(&path)))
-                    .unwrap_or_else(|_| Err(format!("Cannot open {name}: the decoder stopped unexpectedly")));
+                    .unwrap_or_else(|_| Err(format!("Cannot open {name}: the decoder stopped unexpectedly. Try converting the file to WAV, or use another copy of it")));
                 if done_tx.send(Finished { name, result }).is_err() {
                     break;
                 }
@@ -137,6 +137,11 @@ mod tests {
         }
         assert_eq!(l.pending(), 3);
         let got = wait_for(&mut l, 3);
+        // The worker wakes the window just after sending a result, so give the last wake a moment.
+        let end = Instant::now() + Duration::from_secs(10);
+        while woken.load(Ordering::SeqCst) < 3 && Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
         let names: Vec<_> = got.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["a", "bb", "ccc"]);
         assert_eq!(got[2].result.as_ref().unwrap().len(), 3);
