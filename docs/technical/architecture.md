@@ -38,6 +38,7 @@ Two crates, on purpose:
 | `core/src/main.rs` | A command-line tool: `demo`, `mix`, `info`, `wave`. |
 | `gui/src/main.rs` | The window: timeline, track headers, transport. |
 | `gui/src/audio_out.rs` | Sound output through the sound card. |
+| `gui/src/loader.rs` | Runs `decode` on one worker thread so the window does not freeze. Finished files are collected by the window, which adds the tracks. |
 | `gui/src/decode.rs` | Opens a file: the WAV reader first, then a built-in decoder (MP3, FLAC, Ogg, AAC and more), then `ffmpeg`. |
 
 ## Rules that hold today
