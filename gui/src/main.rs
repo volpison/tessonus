@@ -291,8 +291,14 @@ impl App {
             match a {
                 Action::Play => {
                     s.engine.master_clipped = false;
-                    if let Err(e) = s.engine.play() {
-                        self.status = e;
+                    match s.engine.play() {
+                        Ok(()) => {
+                            // Start counting skipped blocks from here, not from the first frame
+                            // that shows playback, so none in between is missed.
+                            self.skipped_at_play = self._out.as_ref().map_or(0, |o| o.skipped_blocks());
+                            self.skipped_since_play = 0;
+                        }
+                        Err(e) => self.status = e,
                     }
                 }
                 Action::Pause => s.engine.pause(),
@@ -776,14 +782,12 @@ impl eframe::App for App {
         // the audio of a track that was undone away (or whose removal can no longer be undone) can
         // be freed. If such a track comes back, its waveform is rebuilt the first time it is drawn.
         self.peaks.retain(|id, _| view.tracks.iter().any(|t| t.id == *id));
-        // Blocks the audio thread had to skip because this window held the session. Counted from
-        // the last time Play started, and kept after Stop so it can be read.
-        let skipped = self._out.as_ref().map_or(0, |o| o.skipped_blocks());
-        if view.playing && !self.was_playing {
-            self.skipped_at_play = skipped;
-            self.skipped_since_play = 0;
-        }
-        if view.playing {
+        // Blocks the audio thread had to skip because this window held the session, counted from
+        // the moment Play succeeded (the baseline is set there, see `apply`). It is updated while
+        // playing and once more in the frame where playback has just stopped, so the last stretch
+        // is not lost; it is then kept, so it can be read after Stop.
+        if view.playing || self.was_playing {
+            let skipped = self._out.as_ref().map_or(0, |o| o.skipped_blocks());
             self.skipped_since_play = skipped.saturating_sub(self.skipped_at_play);
         }
         self.was_playing = view.playing;

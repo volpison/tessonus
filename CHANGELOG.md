@@ -25,7 +25,7 @@ What changed for users, newest first. Format: [Keep a Changelog](https://keepach
 - Undoing and redoing the adding or removing of a track keeps the track's mute and solo settings as you last had them.
 
 ### Added
-- While music plays, the window now tells you if the audio thread had to skip blocks because the window was busy at that moment ("Audio blocks skipped since Play"). Nothing is shown when none were skipped.
+- While music plays, the window now tells you if the audio thread had to skip blocks because the window was busy at that moment ("Audio blocks skipped since Play"). The count starts at zero each time you press Play and stays on screen after Stop, so you can read it; nothing is shown when none were skipped.
 - 6/8 next to 4/4 and 3/4. The grid, the bar and beat counter and the metronome accent follow the time signature.
 
 ### Changed
