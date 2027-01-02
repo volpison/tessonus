@@ -99,3 +99,9 @@ Decided: decoding a file runs on one background thread (`gui/src/loader.rs`). Th
 Why: decoding a long MP3 or an ffmpeg fallback can take seconds, and the window was frozen for all of it. The worker never touches the session or the audio callback, so the rule about the audio thread is not affected.
 A track is added to the undo history at the moment its file finishes, like any other edit. So a file that lands after you pressed Undo clears what you could have redone, and pressing Undo right after it lands removes it. Undo and Redo are not switched off while files open, because that would take away the editing the worker thread is there to allow.
 Left out: several workers (order and memory use get harder to keep simple), a progress bar and cancelling a load (the decoders do not report progress), and a reaction to the sound device changing rate while files are queued (files are decoded at the rate the program started with, as before).
+
+## The prototype's name becomes Tessonus everywhere (2027-01)
+
+Decided: the crates, library, command-line tool, window title and messages were renamed from RusTrack to Tessonus: `rustrack` → `tessonus` (engine crate and command), `rustrack_core` → `tessonus_core` (library), `rustrack-gui` → `tessonus-gui` (window program). This was one pull request with no other change, so it can be read as a rename and nothing else.
+Why: the project was named Tessonus when the repository was created, and a program that opens as "RusTrack" is confusing. Doing it early, before there are users, scripts or project files that depend on the old names, costs least.
+Left out: a `rustrack` alias for the command (there are no users yet), and changing the history in ROADMAP.md, which still says the prototype was called RusTrack because that is what it was called.

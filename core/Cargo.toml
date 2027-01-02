@@ -1,16 +1,16 @@
 [package]
-name = "rustrack"
+name = "tessonus"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "RusTrack: a toy DAW core in Rust (engine, clips, peaks, undo, WAV I/O). Zero dependencies."
+description = "Tessonus: a toy DAW core in Rust (engine, clips, peaks, undo, WAV I/O). Zero dependencies."
 
 [lib]
-name = "rustrack_core"
+name = "tessonus_core"
 path = "src/lib.rs"
 
 [[bin]]
-name = "rustrack"
+name = "tessonus"
 path = "src/main.rs"
 
 # No dependencies on purpose: the core builds and tests offline.

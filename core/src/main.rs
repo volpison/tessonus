@@ -1,28 +1,28 @@
 // SPDX-FileCopyrightText: 2026 Nick Volpison (aka Nelson Volpiano Neto) and contributors
 // SPDX-License-Identifier: MIT
 
-//! RusTrack CLI: a headless front-end to the engine.
+//! Tessonus CLI: a headless front-end to the engine.
 //!
-//!   rustrack demo -o demo.wav
-//!   rustrack mix -o out.wav [--bpm N] [--master-db DB] [--ascii] SPEC...
+//!   tessonus demo -o demo.wav
+//!   tessonus mix -o out.wav [--bpm N] [--master-db DB] [--ascii] SPEC...
 //!       SPEC = file.wav[:gain=0.8][:pan=-0.5][:start=1.5][:trim=0.2-3.0][:fadein=0.1][:fadeout=0.5][:mute][:solo]
 //!       (start/trim/fade values are in seconds)
-//!   rustrack info file.wav
-//!   rustrack wave file.wav [--width N]
+//!   tessonus info file.wav
+//!   tessonus wave file.wav [--width N]
 
 use std::process::exit;
 use std::sync::Arc;
 
-use rustrack_core::clips::Clip;
-use rustrack_core::engine::{Engine, Frame};
-use rustrack_core::peaks::Pyramid;
-use rustrack_core::timeline::{format_time, TimelineModel};
-use rustrack_core::{wav, Session};
+use tessonus_core::clips::Clip;
+use tessonus_core::engine::{Engine, Frame};
+use tessonus_core::peaks::Pyramid;
+use tessonus_core::timeline::{format_time, TimelineModel};
+use tessonus_core::{wav, Session};
 
 const RATE: u32 = 48_000;
 
 fn die(msg: impl std::fmt::Display) -> ! {
-    eprintln!("rustrack: {msg}");
+    eprintln!("tessonus: {msg}");
     exit(1)
 }
 
@@ -42,7 +42,7 @@ fn db_to_gain(db: f32) -> f32 {
 }
 
 fn load(path: &str, rate: u32) -> Arc<Vec<Frame>> {
-    Arc::new(rustrack_core::ffmpeg::load_any(path, rate).unwrap_or_else(|e| die(e)))
+    Arc::new(tessonus_core::ffmpeg::load_any(path, rate).unwrap_or_else(|e| die(e)))
 }
 
 fn peak_db(frames: &[Frame]) -> f32 {
@@ -194,7 +194,7 @@ fn cmd_demo(args: &[String]) {
     let out = match args {
         [flag, path] if flag == "-o" => path.clone(),
         [] => "demo.wav".into(),
-        _ => die("usage: rustrack demo [-o file.wav]"),
+        _ => die("usage: tessonus demo [-o file.wav]"),
     };
     let mut s = Session::new(RATE);
     s.set_tempo(100.0);
@@ -219,7 +219,7 @@ fn cmd_demo(args: &[String]) {
 
 // ----------------------------------------------------------- info / wave
 fn cmd_info(args: &[String]) {
-    let path = args.first().unwrap_or_else(|| die("usage: rustrack info file.wav"));
+    let path = args.first().unwrap_or_else(|| die("usage: tessonus info file.wav"));
     let a = wav::read_wav(path).unwrap_or_else(|e| die(e));
     println!("{path}\n  {} Hz, {} frames, {}\n  peak {:.1} dBFS", a.rate, a.frames.len(), format_time(a.frames.len() as f64 / a.rate as f64), peak_db(&a.frames));
 }
@@ -234,7 +234,7 @@ fn wave_columns(frames: Arc<Vec<Frame>>, width: usize) -> (Vec<f32>, Vec<f32>) {
 }
 
 fn cmd_wave(args: &[String]) {
-    let path = args.first().unwrap_or_else(|| die("usage: rustrack wave file.wav [--width N]"));
+    let path = args.first().unwrap_or_else(|| die("usage: tessonus wave file.wav [--width N]"));
     let width = match args.get(1).map(String::as_str) {
         Some("--width") => args.get(2).and_then(|w| w.parse().ok()).filter(|w: &usize| *w > 0).unwrap_or_else(|| die("bad --width")),
         _ => 72usize,
@@ -257,7 +257,7 @@ fn main() {
         Some("info") => cmd_info(&args[1..]),
         Some("wave") => cmd_wave(&args[1..]),
         _ => {
-            eprintln!("RusTrack {}\nusage:\n  rustrack demo [-o file.wav]\n  rustrack mix -o out.wav [--bpm N] [--master-db DB] [--ascii] file.wav[:gain=..][:pan=..][:start=s][:trim=a-b][:fadein=s][:fadeout=s][:mute][:solo] ...\n  rustrack info file.wav\n  rustrack wave file.wav [--width N]", env!("CARGO_PKG_VERSION"));
+            eprintln!("Tessonus {}\nusage:\n  tessonus demo [-o file.wav]\n  tessonus mix -o out.wav [--bpm N] [--master-db DB] [--ascii] file.wav[:gain=..][:pan=..][:start=s][:trim=a-b][:fadein=s][:fadeout=s][:mute][:solo] ...\n  tessonus info file.wav\n  tessonus wave file.wav [--width N]", env!("CARGO_PKG_VERSION"));
             exit(2)
         }
     }

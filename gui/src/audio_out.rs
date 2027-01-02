@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 
-use rustrack_core::engine::Frame;
-use rustrack_core::Session;
+use tessonus_core::engine::Frame;
+use tessonus_core::Session;
 
 pub struct Device {
     device: cpal::Device,

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
 
-use rustrack_core::engine::Frame;
+use tessonus_core::engine::Frame;
 
 /// One file that has been handled by the worker.
 pub struct Finished {

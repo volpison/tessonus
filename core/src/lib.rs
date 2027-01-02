@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nick Volpison (aka Nelson Volpiano Neto) and contributors
 // SPDX-License-Identifier: MIT
 
-//! RusTrack core: a toy DAW engine in dependency-free Rust.
+//! Tessonus core: a toy DAW engine in dependency-free Rust.
 //!
 //! * [`clips`]    clip model: split / trim / fade math
 //! * [`engine`]   transport, mixing, meters, metronome, loop, bounce
