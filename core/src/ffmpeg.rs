@@ -100,7 +100,7 @@ mod tests {
         if !available() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("rustrack_ffmpeg_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tessonus_ffmpeg_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mp3 = dir.join("tone.mp3");
         let ok = Command::new(program())

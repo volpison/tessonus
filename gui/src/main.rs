@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Nick Volpison (aka Nelson Volpiano Neto) and contributors
 // SPDX-License-Identifier: MIT
 
-//! RusTrack GUI: egui window + live audio. Build with `cd gui && cargo run --release`.
+//! Tessonus GUI: egui window + live audio. Build with `cd gui && cargo run --release`.
 //!
 //! Pattern per frame: (1) snapshot the session under a short lock, (2) draw from the snapshot while
 //! collecting `Action`s, (3) apply the actions under a short lock. The audio thread is never kept
@@ -25,12 +25,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, Pos2, Rect, Sense, Stroke, Vec2};
-use rustrack_core::clips::Clip;
-use rustrack_core::engine::Frame;
-use rustrack_core::meter::TimeSignature;
-use rustrack_core::peaks::Pyramid;
-use rustrack_core::timeline::{format_time, TickKind, TimelineModel};
-use rustrack_core::Session;
+use tessonus_core::clips::Clip;
+use tessonus_core::engine::Frame;
+use tessonus_core::meter::TimeSignature;
+use tessonus_core::peaks::Pyramid;
+use tessonus_core::timeline::{format_time, TickKind, TimelineModel};
+use tessonus_core::Session;
 
 const HEADER_W: f32 = 220.0;
 const ROW_H: f32 = 88.0;
@@ -804,7 +804,7 @@ impl eframe::App for App {
 }
 
 /// The name shown in the window title and in message boxes.
-const APP_NAME: &str = "RusTrack";
+const APP_NAME: &str = "Tessonus";
 
 /// What to tell the user when the window could not be opened. `details` is the error as the
 /// window library words it. The release program has no console, so this text is the only place the

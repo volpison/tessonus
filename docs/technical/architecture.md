@@ -2,7 +2,7 @@
 
 How the code is organised, for a developer who is new to it. It follows [the conventions](../../CONVENTIONS.md): one reason to change per file, pure logic apart from the machine, one boundary to the outside world.
 
-The code is a **prototype** that was written as "RusTrack" and still carries that name in the crate and file names. Renaming it to Tessonus is a separate change. See [the roadmap](../../ROADMAP.md) for what comes next.
+The code is a **prototype** that was written as "RusTrack" and has since been renamed Tessonus (see the decision log). The crates are `tessonus` (the engine, with the `tessonus` command-line tool) and `tessonus-gui` (the window). See [the roadmap](../../ROADMAP.md) for what comes next.
 
 ## Layers
 

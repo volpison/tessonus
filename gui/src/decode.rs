@@ -9,8 +9,8 @@
 use std::fs::File;
 use std::path::Path;
 
-use rustrack_core::engine::Frame;
-use rustrack_core::{ffmpeg, wav};
+use tessonus_core::engine::Frame;
+use tessonus_core::{ffmpeg, wav};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error;
