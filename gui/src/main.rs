@@ -720,6 +720,10 @@ impl eframe::App for App {
             let s = self.session.lock().unwrap();
             snapshot(&s)
         };
+        // A waveform cache holds on to its track's audio. Keep only the tracks that exist now, so
+        // the audio of a track that was undone away (or whose removal can no longer be undone) can
+        // be freed. If such a track comes back, its waveform is rebuilt the first time it is drawn.
+        self.peaks.retain(|id, _| view.tracks.iter().any(|t| t.id == *id));
         let mut actions: Vec<Action> = Vec::new();
 
         for p in ctx.input(|i| i.raw.dropped_files.iter().filter_map(|d| d.path.clone()).collect::<Vec<_>>()) {
