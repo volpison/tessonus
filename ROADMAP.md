@@ -42,7 +42,7 @@ What it cannot do yet:
 In this order. Mark each ✅ when it is merged.
 
 1. **Bring the prototype into this repository.** A pure move, with licence headers, tests and CI on Windows and Linux. No behaviour change.
-2. **Real-time-safe engine.** *(Started: the silent test backend, the allocation-counting test and the count of skipped blocks are in; the queue is not.)* Edits reach the audio thread through a lock-free queue. No lock, allocation or file access in the audio callback, shown by a test that counts allocations. Count late callbacks. Add a silent test backend so renders can be compared exactly.
+2. **Real-time-safe engine.** *(Started: the silent test backend, the allocation-counting test, the count of skipped blocks and the queue itself are in; the window and audio thread do not use the queue yet.)* Edits reach the audio thread through a lock-free queue. No lock, allocation or file access in the audio callback, shown by a test that counts allocations. Count late callbacks. Add a silent test backend so renders can be compared exactly.
 3. **Project file, version 1.** Save and open a project with `file_type`, `schema_version` and `min_reader_version`; atomic saves, a backup before the first save after an upgrade, autosave, and relinking of moved audio. Decide the time model first: positions in samples *and* in bars and beats, time signature as numerator and denominator, tempo map. Write it in [the file format page](docs/technical/file-format.md).
 4. **Recording.** Capture from an input, place the take on the timeline, and correct for the sound card's round-trip delay (measured by a calibration step).
 5. **Mixer.** Buses, sends and returns, polarity, a check that routing has no loops, automation lanes, and exporting stems.

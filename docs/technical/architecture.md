@@ -32,6 +32,7 @@ Two crates, on purpose:
 | `core/src/lib.rs` | `Session`: the engine plus its undo history. The window and the command-line tool call this. |
 | `core/src/meter.rs` | The time signature: beats in a bar, how long a beat is, which bar and beat a moment falls in. Tempo is counted in quarter notes per minute. |
 | `core/src/offline.rs` | A silent sound card: plays an engine in blocks of any size and keeps the audio, so two renders can be compared frame for frame. Used by tests. |
+| `core/src/queue.rs` | A fixed-size queue between two threads (one sends, one receives) with no lock and no allocation after it is made. It is how edits will reach the audio thread. Holds the core's only `unsafe` code. |
 | `core/src/peaks.rs` | A pyramid of minimum and maximum values, so a waveform can be drawn at any zoom. |
 | `core/src/timeline.rs` | Zoom, scroll, the musical grid, snapping and the clocks. No window types. |
 | `core/src/wav.rs` | Reads WAV files, writes 24-bit WAV, converts sample rates (simple linear). |

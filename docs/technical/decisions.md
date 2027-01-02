@@ -105,3 +105,10 @@ Left out: several workers (order and memory use get harder to keep simple), a pr
 Decided: the crates, library, command-line tool, window title and messages were renamed from RusTrack to Tessonus: `rustrack` → `tessonus` (engine crate and command), `rustrack_core` → `tessonus_core` (library), `rustrack-gui` → `tessonus-gui` (window program). This was one pull request with no other change, so it can be read as a rename and nothing else.
 Why: the project was named Tessonus when the repository was created, and a program that opens as "RusTrack" is confusing. Doing it early, before there are users, scripts or project files that depend on the old names, costs least.
 Left out: a `rustrack` alias for the command (there are no users yet), and changing the history in ROADMAP.md, which still says the prototype was called RusTrack because that is what it was called.
+
+## The queue to the audio thread is our own, in the core, with a little `unsafe` (2027-01)
+
+Decided: the queue that will carry edits to the audio thread is `core/src/queue.rs`: a fixed-size ring between one sender and one receiver, written with the standard library's atomics. It is the only `unsafe` code in the core, it is small (about 50 lines), and every `unsafe` block says why it is sound.
+Why: the core must stay dependency-free and testable offline, and the window's lock file cannot be updated from a cloud session without network access, so a crate such as `rtrb` would have been untestable here. Standard-library channels are not an option: they can free memory on the receiving side, which the audio thread must not do.
+Risks, and what covers them: the tests run on x86, whose memory ordering hides some mistakes that ARM would show. The design follows the standard single-producer, single-consumer ring (release on publishing, acquire on reading, each side writes only its own counter), and it is tested for order, wrap-around, drops and two real threads. Run it under Miri or Loom before anything ships for ARM.
+Left out: a queue with several senders, a growing queue, and a way to wait for a value (the audio thread never waits).
